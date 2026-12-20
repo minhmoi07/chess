@@ -1,6 +1,9 @@
-node_modules/
-dist/
-engine/
+/node_modules/
+/dist/
+/engine/
+/bin/
+/run/
+.vite/
 .env
 .env.*
 !.env.example
@@ -9,6 +12,3 @@ engine/
 coverage/
 test-results/
 playwright-report/
-.vite/
-bin/
-run/
