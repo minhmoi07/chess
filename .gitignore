@@ -1,0 +1,14 @@
+node_modules/
+dist/
+engine/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+coverage/
+test-results/
+playwright-report/
+.vite/
+bin/
+run/

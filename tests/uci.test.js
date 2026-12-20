@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import { parseBestmove, parseInfoLine, toEngineLine } from '../server/engine/uci.js';
+
+describe('parseInfoLine', () => {
+  it('parses depth, multipv, cp score and pv', () => {
+    const info = parseInfoLine(
+      'info depth 14 seldepth 20 multipv 2 score cp -35 nodes 12345 nps 90000 hashfull 12 time 410 pv e7e5 g1f3 b8c6 f1b5',
+    );
+    expect(info).toMatchObject({
+      depth: 14,
+      seldepth: 20,
+      multipv: 2,
+      score: { type: 'cp', value: -35 },
+      nodes: 12345,
+      nps: 90000,
+      hashfull: 12,
+      time: 410,
+      pv: ['e7e5', 'g1f3', 'b8c6', 'f1b5'],
+    });
+  });
+
+  it('parses mate scores and ignores wdl tokens', () => {
+    const info = parseInfoLine('info depth 9 multipv 1 score mate 3 wdl 1000 0 0 pv d8h4 g2g3 d8d1');
+    expect(info.score).toEqual({ type: 'mate', value: 3 });
+    expect(info.pv).toEqual(['d8h4', 'g2g3', 'd8d1']);
+  });
+
+  it('keeps bound markers so they can be filtered out', () => {
+    const info = parseInfoLine('info depth 5 score cp 40 lowerbound pv e2e4');
+    expect(info.score).toEqual({ type: 'cp', value: 40, bound: 'lowerbound' });
+  });
+
+  it('returns null for non-info and info string lines', () => {
+    expect(parseInfoLine('bestmove e2e4')).toBeNull();
+    expect(parseInfoLine('info string NNUE evaluation using nn.nnue')).toBeNull();
+    expect(parseInfoLine(null)).toBeNull();
+  });
+
+  it('defaults multipv to 1', () => {
+    const info = parseInfoLine('info depth 3 score cp 12 pv e2e4');
+    expect(info.multipv).toBe(1);
+  });
+});
+
+describe('toEngineLine', () => {
+  it('converts a complete info object', () => {
+    const line = toEngineLine(parseInfoLine('info depth 12 multipv 2 score cp 25 pv e2e4 e7e5'));
+    expect(line).toMatchObject({
+      multipv: 2,
+      depth: 12,
+      score: { type: 'cp', value: 25 },
+      pvUci: ['e2e4', 'e7e5'],
+      pvSan: [],
+    });
+  });
+
+  it('skips bound scores, missing scores and empty pv', () => {
+    expect(toEngineLine(parseInfoLine('info depth 5 score cp 40 lowerbound pv e2e4'))).toBeNull();
+    expect(toEngineLine(parseInfoLine('info depth 5 pv e2e4'))).toBeNull();
+    expect(toEngineLine(parseInfoLine('info depth 5 score cp 10 pv'))).toBeNull();
+    expect(toEngineLine(parseInfoLine('info depth 5 score cp 10 pv (none)'))).toBeNull();
+  });
+
+  it('drops invalid UCI tokens from the pv', () => {
+    const line = toEngineLine(parseInfoLine('info depth 4 score cp 5 pv e2e4 nonsense e7e5'));
+    expect(line.pvUci).toEqual(['e2e4', 'e7e5']);
+  });
+});
+
+describe('parseBestmove', () => {
+  it('parses bestmove with ponder', () => {
+    expect(parseBestmove('bestmove e2e4 ponder e7e5')).toEqual({ bestmove: 'e2e4', ponder: 'e7e5' });
+  });
+
+  it('maps (none) to null', () => {
+    expect(parseBestmove('bestmove (none)')).toEqual({ bestmove: null, ponder: null });
+    expect(parseBestmove('bestmove 0000')).toEqual({ bestmove: null, ponder: null });
+  });
+
+  it('returns null for other lines', () => {
+    expect(parseBestmove('info depth 1')).toBeNull();
+    expect(parseBestmove(undefined)).toBeNull();
+  });
+});

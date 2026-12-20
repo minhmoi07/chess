@@ -1,0 +1,726 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Chess } from 'chess.js';
+import {
+  ArrowDownUp,
+  Check,
+  ChevronFirst,
+  ChevronLast,
+  ChevronLeft,
+  ChevronRight,
+  FilePlus2,
+  GitBranch,
+  LoaderCircle,
+  RefreshCw,
+  Undo2,
+} from 'lucide-react';
+import { ChessBoard, EvalBar } from './ChessBoard';
+import { ClassIcon } from './ClassBadge';
+import {
+  EmptyCoachCard,
+  ExploreCoachCard,
+  MoveCoachCard,
+  PendingCoachCard,
+} from './CoachCard';
+import type { ExplanationState } from './CoachCard';
+import { ImportPanel } from './ImportPanel';
+import { MoveList } from './MoveList';
+import type { MoveListItem } from './MoveList';
+import { buildCoachMessages } from '../lib/coach';
+import { CLASSIFICATION_LABELS, formatPercent, formatResultLabel } from '../lib/format';
+import { isAbort } from '../lib/engineClient';
+import type { EngineClient } from '../lib/engineClient';
+import {
+  LlmRequestError,
+  callCoachLlm,
+  isAbortError,
+  isLlmConfigured,
+} from '../lib/llm';
+import type { ReviewController } from '../hooks/useReview';
+import type {
+  BoardMoveInput,
+  Classification,
+  EngineLine,
+  EngineScore,
+  LlmSettings,
+  Orientation,
+  ReviewSummary,
+  ReviewedMove,
+} from '../lib/types';
+
+const START_FEN = new Chess().fen();
+const ISSUE_KEYS: Classification[] = ['inaccuracy', 'mistake', 'blunder'];
+
+interface ExploreState {
+  basePly: number;
+  startFen: string;
+  fen: string;
+  moves: Array<{ san: string; uci: string; from: string; to: string }>;
+  lastMove: { from: string; to: string } | null;
+}
+
+interface LiveState {
+  lines: EngineLine[];
+  depth: number;
+  loading: boolean;
+  error: string | null;
+}
+
+interface ReviewViewProps {
+  active: boolean;
+  engine: EngineClient;
+  review: ReviewController;
+  engineName: string;
+  reviewDepth: number;
+  onReviewDepthChange: (depth: number) => void;
+  limits: { minDepth: number; maxDepth: number; maxPlies: number };
+  llmSettings: LlmSettings;
+  onOpenSettings: () => void;
+}
+
+function negateScore(score: EngineScore): EngineScore {
+  return { type: score.type, value: -score.value };
+}
+
+/** Convert live engine lines (side-to-move POV) into White's point of view. */
+function linesFromWhite(lines: EngineLine[], sideToMove: 'w' | 'b'): EngineLine[] {
+  if (sideToMove === 'w') return lines;
+  return lines.map((line) => ({ ...line, score: negateScore(line.score) }));
+}
+
+function SummaryCard({ summary }: { summary: ReviewSummary }) {
+  const sides: Array<{ key: 'white' | 'black'; label: string; king: string }> = [
+    { key: 'white', label: 'Trắng', king: '/pieces/staunty/wK.svg' },
+    { key: 'black', label: 'Đen', king: '/pieces/staunty/bK.svg' },
+  ];
+
+  return (
+    <div className="summary-card">
+      <p className="summary-caption">Độ chính xác</p>
+      <div className="accuracy-grid">
+        {sides.map((side) => {
+          const counts = summary.counts[side.key];
+          const issues = ISSUE_KEYS.filter((key) => counts[key] > 0);
+          return (
+            <div className="accuracy-tile" key={side.key}>
+              <div className="accuracy-top">
+                <span className="accuracy-side">
+                  <img src={side.king} alt="" draggable={false} />
+                  {side.label}
+                </span>
+                <span className="accuracy-value">{formatPercent(summary.accuracy[side.key])}</span>
+              </div>
+              <div className="accuracy-issues">
+                {issues.length === 0 ? (
+                  <span className="no-issues">
+                    <Check size={13} strokeWidth={2.6} aria-hidden="true" />
+                    Không có lỗi lớn
+                  </span>
+                ) : (
+                  issues.map((key) => (
+                    <span
+                      className={`issue-chip class-${key}`}
+                      key={key}
+                      title={CLASSIFICATION_LABELS[key]}
+                      aria-label={`${CLASSIFICATION_LABELS[key]}: ${counts[key]}`}
+                    >
+                      <ClassIcon classification={key} size={12} strokeWidth={2.6} />
+                      {counts[key]}
+                    </span>
+                  ))
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function ReviewView({
+  active,
+  engine,
+  review,
+  engineName,
+  reviewDepth,
+  onReviewDepthChange,
+  limits,
+  llmSettings,
+  onOpenSettings,
+}: ReviewViewProps) {
+  const { session } = review;
+  const [explore, setExplore] = useState<ExploreState | null>(null);
+  const [live, setLive] = useState<LiveState | null>(null);
+  const [explanations, setExplanations] = useState<Record<number, ExplanationState>>({});
+  const [importOrientation, setImportOrientation] = useState<Orientation>('white');
+  const llmAbortRef = useRef<Map<number, AbortController>>(new Map());
+
+  const sessionId = session?.id ?? null;
+
+  useEffect(() => {
+    for (const controller of llmAbortRef.current.values()) controller.abort();
+    llmAbortRef.current.clear();
+    setExplanations({});
+    setExplore(null);
+    setLive(null);
+  }, [sessionId]);
+
+  useEffect(() => {
+    return () => {
+      for (const controller of llmAbortRef.current.values()) controller.abort();
+      llmAbortRef.current.clear();
+    };
+  }, []);
+
+  const game = session?.game ?? null;
+  const moves = game?.moves ?? [];
+  const selectedPly = session?.selectedPly ?? 0;
+  const totalPlies = moves.length;
+  const selectedMeta = selectedPly > 0 ? moves[selectedPly - 1] ?? null : null;
+  const reviewedMove = session?.reviewed[selectedPly];
+  const showImport =
+    !session || session.importOpen || (session.status === 'error' && !session.game);
+
+  const baseFen = selectedMeta ? selectedMeta.afterFen : game?.startFen ?? START_FEN;
+  const originalLastMove = selectedMeta ? { from: selectedMeta.from, to: selectedMeta.to } : null;
+  const boardFen = explore ? explore.fen : baseFen;
+  const boardLastMove = explore ? explore.lastMove ?? originalLastMove : originalLastMove;
+  const orientation: Orientation = showImport
+    ? importOrientation
+    : session?.orientation ?? 'white';
+
+  const exploreChess = useMemo(() => {
+    if (!explore) return null;
+    try {
+      return new Chess(explore.fen);
+    } catch {
+      return null;
+    }
+  }, [explore]);
+
+  const exploreSide = exploreChess?.turn() ?? 'w';
+  const exploreTerminalText = useMemo(() => {
+    if (!exploreChess || !exploreChess.isGameOver()) return null;
+    if (exploreChess.isCheckmate()) {
+      return `Chiếu hết · ${exploreChess.turn() === 'w' ? 'Đen' : 'Trắng'} thắng`;
+    }
+    return 'Thế cờ hòa · không còn nước đi hợp lệ';
+  }, [exploreChess]);
+
+  const exploreActive = active && Boolean(explore) && !showImport;
+
+  useEffect(() => {
+    if (!exploreActive || !explore) return;
+    let parsed: Chess;
+    try {
+      parsed = new Chess(explore.fen);
+    } catch {
+      return;
+    }
+    if (parsed.isGameOver()) {
+      setLive({ lines: [], depth: 0, loading: false, error: null });
+      return;
+    }
+
+    const side = parsed.turn();
+    const controller = new AbortController();
+    setLive({ lines: [], depth: 0, loading: true, error: null });
+
+    engine
+      .analyze(
+        explore.fen,
+        { depth: 18, multipv: 3, movetimeMs: 1200 },
+        (update) => {
+          if (controller.signal.aborted) return;
+          setLive({
+            lines: linesFromWhite(update.lines, side),
+            depth: update.depth,
+            loading: true,
+            error: null,
+          });
+        },
+        controller.signal,
+      )
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setLive({
+          lines: linesFromWhite(result.lines, side),
+          depth: result.depth,
+          loading: false,
+          error: null,
+        });
+      })
+      .catch((error: unknown) => {
+        if (isAbort(error) || controller.signal.aborted) return;
+        setLive({
+          lines: [],
+          depth: 0,
+          loading: false,
+          error:
+            error instanceof Error ? error.message : 'Không phân tích được thế cờ này.',
+        });
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [engine, explore, exploreActive]);
+
+  const listMoves: MoveListItem[] = useMemo(
+    () =>
+      moves.map((move) => ({
+        ply: move.ply,
+        moveNumber: move.moveNumber,
+        color: move.color,
+        san: move.san,
+        classification: session?.reviewed[move.ply]?.classification ?? null,
+      })),
+    [moves, session?.reviewed],
+  );
+
+  const reviewedCount = session ? Object.keys(session.reviewed).length : 0;
+
+  let barScore: EngineScore | null = null;
+  if (explore) {
+    barScore = live?.lines[0]?.score ?? null;
+  } else if (session) {
+    if (selectedPly === 0) {
+      barScore = session.reviewed[1]?.evalWhiteBefore ?? null;
+    } else {
+      barScore = reviewedMove?.evalWhiteAfter ?? null;
+    }
+  }
+  const showEvalBar = !showImport && Boolean(game || explore);
+
+  function clearExplore() {
+    setExplore(null);
+    setLive(null);
+  }
+
+  function handleSelectPly(ply: number) {
+    clearExplore();
+    review.selectPly(ply);
+  }
+
+  function handleExitExplore() {
+    clearExplore();
+  }
+
+  function popExploreMove() {
+    if (!explore) return;
+    const remaining = explore.moves.slice(0, -1);
+    if (remaining.length === 0) {
+      clearExplore();
+      return;
+    }
+    try {
+      const chess = new Chess(explore.startFen);
+      for (const move of remaining) chess.move(move.san);
+      const last = remaining[remaining.length - 1];
+      setExplore({
+        ...explore,
+        fen: chess.fen(),
+        moves: remaining,
+        lastMove: { from: last.from, to: last.to },
+      });
+    } catch {
+      clearExplore();
+    }
+  }
+
+  function handlePrev() {
+    if (showImport) return;
+    if (explore) {
+      popExploreMove();
+      return;
+    }
+    review.stepPrev();
+  }
+
+  function handleNext() {
+    if (showImport || explore) return;
+    review.stepNext();
+  }
+
+  function handleFirst() {
+    if (showImport) return;
+    clearExplore();
+    review.goFirst();
+  }
+
+  function handleLast() {
+    if (showImport || explore) return;
+    clearExplore();
+    review.goLast();
+  }
+
+  function handleFlip() {
+    if (showImport) setImportOrientation((value) => (value === 'white' ? 'black' : 'white'));
+    else review.flip();
+  }
+
+  function handleBoardMove(input: BoardMoveInput) {
+    if (!game || showImport) return;
+    const fromFen = explore ? explore.fen : baseFen;
+    let chess: Chess;
+    let moved;
+    try {
+      chess = new Chess(fromFen);
+      moved = chess.move({ from: input.from, to: input.to, promotion: input.promotion });
+    } catch {
+      return;
+    }
+    const uci = `${moved.from}${moved.to}${moved.promotion || ''}`;
+    const record = { san: moved.san, uci, from: moved.from, to: moved.to };
+
+    if (explore) {
+      setExplore({
+        ...explore,
+        fen: chess.fen(),
+        moves: [...explore.moves, record],
+        lastMove: { from: moved.from, to: moved.to },
+      });
+      return;
+    }
+
+    const nextOriginal = moves[selectedPly];
+    if (nextOriginal && nextOriginal.uci === uci) {
+      review.selectPly(selectedPly + 1);
+      return;
+    }
+
+    setLive(null);
+    setExplore({
+      basePly: selectedPly,
+      startFen: baseFen,
+      fen: chess.fen(),
+      moves: [record],
+      lastMove: { from: moved.from, to: moved.to },
+    });
+  }
+
+  function handleOpenImport() {
+    clearExplore();
+    review.openImport();
+  }
+
+  function handleExplain(move: ReviewedMove) {
+    if (!session?.game) return;
+    if (!isLlmConfigured(llmSettings)) {
+      onOpenSettings();
+      return;
+    }
+    const ply = move.ply;
+    llmAbortRef.current.get(ply)?.abort();
+    const controller = new AbortController();
+    llmAbortRef.current.set(ply, controller);
+
+    setExplanations((current) => ({ ...current, [ply]: { status: 'loading' } }));
+    const messages = buildCoachMessages({
+      move,
+      game: session.game,
+      engineName: session.engine?.name || engineName,
+    });
+
+    callCoachLlm(
+      llmSettings,
+      [
+        { role: 'system', content: messages.system },
+        { role: 'user', content: messages.user },
+      ],
+      controller.signal,
+    )
+      .then((text) => {
+        if (controller.signal.aborted) return;
+        llmAbortRef.current.delete(ply);
+        setExplanations((current) => ({ ...current, [ply]: { status: 'done', text } }));
+      })
+      .catch((error: unknown) => {
+        if (isAbortError(error) || controller.signal.aborted) return;
+        llmAbortRef.current.delete(ply);
+        const needsSettings =
+          error instanceof LlmRequestError &&
+          (error.code === 'CONFIG' ||
+            error.code === 'INVALID_ENDPOINT' ||
+            error.status === 401 ||
+            error.status === 403 ||
+            error.status === 404);
+        setExplanations((current) => ({
+          ...current,
+          [ply]: {
+            status: 'error',
+            error: error instanceof Error ? error.message : 'Không gọi được AI.',
+            needsSettings,
+          },
+        }));
+      });
+  }
+
+  useEffect(() => {
+    if (!active || showImport || !game) return;
+
+    function onKeyDown(event: KeyboardEvent) {
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('.modal-backdrop')) return;
+
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        handlePrev();
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        handleNext();
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        handleFirst();
+      } else if (event.key === 'End') {
+        event.preventDefault();
+        handleLast();
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  const resultTitle = game
+    ? game.result === '*'
+      ? 'Ván chưa kết thúc'
+      : formatResultLabel(game.result)
+    : 'Đang tải ván...';
+
+  const llmConfigured = isLlmConfigured(llmSettings);
+
+  return (
+    <section className={active ? 'view' : 'view is-hidden'} aria-hidden={!active}>
+      <div className="workspace">
+        <div className="board-column">
+          <div className={`board-frame ${showEvalBar ? 'with-eval' : ''}`}>
+            {showEvalBar && <EvalBar score={barScore} orientation={orientation} />}
+            <ChessBoard
+              fen={showImport ? START_FEN : boardFen}
+              orientation={orientation}
+              interactive={active && !showImport && Boolean(game)}
+              lastMove={showImport ? null : boardLastMove}
+              onMove={handleBoardMove}
+              boardLabel="Bàn cờ phân tích"
+            />
+          </div>
+
+          <div className="board-toolbar review-toolbar">
+            {showImport ? (
+              <button
+                type="button"
+                className="tool-btn"
+                title="Lật bàn cờ"
+                aria-label="Lật bàn cờ"
+                onClick={handleFlip}
+              >
+                <ArrowDownUp size={18} strokeWidth={2.3} />
+              </button>
+            ) : explore ? (
+              <>
+                <span className="explore-pill">
+                  <GitBranch size={15} strokeWidth={2.3} />
+                  Đang thử biến
+                </span>
+                <button type="button" className="tool-btn tool-btn-wide" onClick={handleExitExplore}>
+                  <Undo2 size={17} strokeWidth={2.2} />
+                  Quay lại ván
+                </button>
+                <button
+                  type="button"
+                  className="tool-btn"
+                  title="Lật bàn cờ"
+                  aria-label="Lật bàn cờ"
+                  onClick={handleFlip}
+                >
+                  <ArrowDownUp size={18} strokeWidth={2.3} />
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="tool-group">
+                  <button
+                    type="button"
+                    className="tool-btn"
+                    title="Nước đầu"
+                    aria-label="Nước đầu"
+                    disabled={!game || selectedPly === 0}
+                    onClick={handleFirst}
+                  >
+                    <ChevronFirst size={20} strokeWidth={2.2} />
+                  </button>
+                  <button
+                    type="button"
+                    className="tool-btn"
+                    title="Nước trước"
+                    aria-label="Nước trước"
+                    disabled={!game || selectedPly === 0}
+                    onClick={handlePrev}
+                  >
+                    <ChevronLeft size={20} strokeWidth={2.2} />
+                  </button>
+                  <button
+                    type="button"
+                    className="tool-btn"
+                    title="Nước sau"
+                    aria-label="Nước sau"
+                    disabled={!game || selectedPly >= totalPlies}
+                    onClick={handleNext}
+                  >
+                    <ChevronRight size={20} strokeWidth={2.2} />
+                  </button>
+                  <button
+                    type="button"
+                    className="tool-btn"
+                    title="Nước cuối"
+                    aria-label="Nước cuối"
+                    disabled={!game || selectedPly >= totalPlies}
+                    onClick={handleLast}
+                  >
+                    <ChevronLast size={20} strokeWidth={2.2} />
+                  </button>
+                </div>
+                <span className="ply-counter" aria-label="Vị trí hiện tại">
+                  {selectedPly}/{totalPlies}
+                </span>
+                <button
+                  type="button"
+                  className="tool-btn"
+                  title="Lật bàn cờ"
+                  aria-label="Lật bàn cờ"
+                  onClick={handleFlip}
+                >
+                  <ArrowDownUp size={18} strokeWidth={2.3} />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {showImport ? (
+          <ImportPanel
+            key={session && !session.game ? `import-error-${session.id}` : 'import-fresh'}
+            initialPgn={session && !session.game ? session.pgn : ''}
+            initialError={session && !session.game ? session.error : null}
+            depth={reviewDepth}
+            minDepth={limits.minDepth}
+            maxDepth={limits.maxDepth}
+            maxPlies={limits.maxPlies}
+            onDepthChange={onReviewDepthChange}
+            onAnalyze={(pgn, depth) => review.startReview(pgn, depth, { orientation: 'white' })}
+            onCancel={session?.game ? review.closeImport : undefined}
+          />
+        ) : (
+          <aside className="panel review-panel">
+            <div className="panel-head">
+              <div>
+                <p className="eyebrow">Phân tích Stockfish</p>
+                <h2>{resultTitle}</h2>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                title="Phân tích PGN khác"
+                aria-label="Phân tích PGN khác"
+                onClick={handleOpenImport}
+              >
+                <FilePlus2 size={20} strokeWidth={2.1} />
+              </button>
+            </div>
+
+            {session?.status === 'error' && session.error && (
+              <div className="review-error" role="alert">
+                <p>{session.error}</p>
+                <button type="button" className="inline-action" onClick={review.retry}>
+                  <RefreshCw size={14} strokeWidth={2.3} />
+                  Thử lại
+                </button>
+              </div>
+            )}
+
+            {session?.summary ? (
+              <SummaryCard summary={session.summary} />
+            ) : session?.game && session.status === 'running' ? (
+              <div className="progress-card" role="status">
+                <div className="progress-head">
+                  <LoaderCircle size={17} className="spin" aria-hidden="true" />
+                  <span>Stockfish đang phân tích</span>
+                  <span className="progress-count">
+                    {reviewedCount}/{totalPlies}
+                  </span>
+                </div>
+                <div className="progress-track">
+                  <div
+                    className="progress-fill"
+                    style={{
+                      width: `${totalPlies > 0 ? Math.min(100, (reviewedCount / totalPlies) * 100) : 0}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            ) : !game && session?.status === 'running' ? (
+              <div className="progress-card" role="status">
+                <div className="progress-head">
+                  <LoaderCircle size={17} className="spin" aria-hidden="true" />
+                  <span>Đang chuẩn bị bàn cờ...</span>
+                </div>
+              </div>
+            ) : null}
+
+            {game && (
+              <>
+                <div className="moves-card">
+                  <MoveList
+                    moves={listMoves}
+                    selectedPly={selectedPly}
+                    onSelect={handleSelectPly}
+                    clickable
+                    autoScroll={active && !explore}
+                    emptyText="PGN không có nước đi."
+                  />
+                </div>
+
+                {explore ? (
+                  <ExploreCoachCard
+                    lines={live?.lines ?? []}
+                    loading={live?.loading ?? true}
+                    error={live?.error ?? null}
+                    depth={live?.depth ?? 0}
+                    terminalText={exploreTerminalText}
+                    sideToMove={exploreSide}
+                  />
+                ) : selectedPly === 0 ? (
+                  <EmptyCoachCard />
+                ) : reviewedMove ? (
+                  <MoveCoachCard
+                    move={reviewedMove}
+                    explanation={explanations[selectedPly]}
+                    llmConfigured={llmConfigured}
+                    onExplain={() => handleExplain(reviewedMove)}
+                    onOpenSettings={onOpenSettings}
+                  />
+                ) : selectedMeta ? (
+                  <PendingCoachCard
+                    title={`${selectedMeta.moveNumber}${selectedMeta.color === 'w' ? '.' : '...'} ${selectedMeta.san}`}
+                    pending={session?.status === 'running'}
+                    failed={session?.status === 'error'}
+                  />
+                ) : null}
+              </>
+            )}
+          </aside>
+        )}
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,41 @@
+{
+  "name": "co-vua-hoc",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Học cờ vua cùng Stockfish và AI huấn luyện viên chạy hoàn toàn trong trình duyệt.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n server,web -c green,cyan \"node --watch server/index.js\" \"vite --host 127.0.0.1\"",
+    "dev:server": "node --watch server/index.js",
+    "dev:web": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build",
+    "start": "bash scripts/start-online.sh",
+    "start:server": "NODE_ENV=production node server/index.js",
+    "url": "bash scripts/show-url.sh",
+    "setup": "bash scripts/setup.sh",
+    "install:engine": "bash scripts/install-stockfish.sh",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "chess.js": "^1.4.0",
+    "express": "^4.21.2",
+    "lucide-react": "^0.468.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^2.1.8"
+  }
+}

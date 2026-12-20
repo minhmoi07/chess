@@ -1,0 +1,28 @@
+[Unit]
+Description=Hoc Co Vua - Stockfish + Cloudflare Quick Tunnel
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Sửa User/Group/WorkingDirectory cho đúng với VPS của bạn.
+# Nếu Node.js cài bằng nvm, thêm Environment=PATH=... hoặc đặt NODE_BIN=/duong/dan/node trong .env.
+User=chess
+Group=chess
+WorkingDirectory=/opt/chess
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=3000
+Environment=ENGINE_WORKERS=2
+Environment=ENGINE_THREADS=2
+Environment=ENGINE_HASH_MB=384
+ExecStart=/bin/bash scripts/start-online.sh
+Restart=always
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=15
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
