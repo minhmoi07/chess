@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import {
   ArrowDownUp,
-  Check,
   ChevronFirst,
   ChevronLast,
   ChevronLeft,
@@ -10,6 +9,9 @@ import {
   FilePlus2,
   GitBranch,
   LoaderCircle,
+  MoveUpRight,
+  Pause,
+  Play,
   RefreshCw,
   Undo2,
 } from 'lucide-react';
@@ -22,11 +24,18 @@ import {
   PendingCoachCard,
 } from './CoachCard';
 import type { ExplanationState } from './CoachCard';
+import { EvalChart } from './EvalChart';
 import { ImportPanel } from './ImportPanel';
 import { MoveList } from './MoveList';
 import type { MoveListItem } from './MoveList';
 import { buildCoachMessages } from '../lib/coach';
-import { CLASSIFICATION_LABELS, formatPercent, formatResultLabel } from '../lib/format';
+import {
+  CLASSIFICATION_DESCRIPTIONS,
+  CLASSIFICATION_LABELS,
+  CLASSIFICATION_ORDER,
+  formatPercent,
+  formatResultLabel,
+} from '../lib/format';
 import { isAbort } from '../lib/engineClient';
 import type { EngineClient } from '../lib/engineClient';
 import {
@@ -38,6 +47,7 @@ import {
 import type { ReviewController } from '../hooks/useReview';
 import type {
   BoardMoveInput,
+  BoardPreferences,
   Classification,
   EngineLine,
   EngineScore,
@@ -48,7 +58,7 @@ import type {
 } from '../lib/types';
 
 const START_FEN = new Chess().fen();
-const ISSUE_KEYS: Classification[] = ['inaccuracy', 'mistake', 'blunder'];
+const REPLAY_SPEEDS = [0.5, 1, 1.5, 2];
 
 interface ExploreState {
   basePly: number;
@@ -75,6 +85,8 @@ interface ReviewViewProps {
   limits: { minDepth: number; maxDepth: number; maxPlies: number };
   llmSettings: LlmSettings;
   onOpenSettings: () => void;
+  boardPreferences: BoardPreferences;
+  onBoardPreferencesChange: (preferences: Partial<BoardPreferences>) => void;
 }
 
 function negateScore(score: EngineScore): EngineScore {
@@ -100,11 +112,17 @@ function SummaryCard({ summary }: { summary: ReviewSummary }) {
 
   return (
     <div className="summary-card">
-      <p className="summary-caption">Độ chính xác</p>
+      <div className="summary-head">
+        <p className="summary-caption" title={summary.accuracyNote}>
+          Độ chính xác
+        </p>
+        <span className="summary-hint" title={summary.accuracyNote}>
+          mô hình điểm kỳ vọng
+        </span>
+      </div>
       <div className="accuracy-grid">
         {sides.map((side) => {
-          const counts = summary.counts[side.key];
-          const issues = ISSUE_KEYS.filter((key) => counts[key] > 0);
+          const breakdown = summary.accuracyBreakdown?.[side.key] ?? null;
           return (
             <div className="accuracy-tile" key={side.key}>
               <div className="accuracy-top">
@@ -114,29 +132,60 @@ function SummaryCard({ summary }: { summary: ReviewSummary }) {
                 </span>
                 <span className="accuracy-value">{formatPercent(summary.accuracy[side.key])}</span>
               </div>
-              <div className="accuracy-issues">
-                {issues.length === 0 ? (
-                  <span className="no-issues">
-                    <Check size={13} strokeWidth={2.6} aria-hidden="true" />
-                    Không có lỗi lớn
-                  </span>
-                ) : (
-                  issues.map((key) => (
-                    <span
-                      className={`issue-chip class-${key}`}
-                      key={key}
-                      title={CLASSIFICATION_LABELS[key]}
-                      aria-label={`${CLASSIFICATION_LABELS[key]}: ${counts[key]}`}
-                    >
-                      <ClassIcon classification={key} size={12} strokeWidth={2.6} />
-                      {counts[key]}
-                    </span>
-                  ))
-                )}
-              </div>
+              {breakdown ? (
+                <div
+                  className="accuracy-breakdown"
+                  title="Trung bình có trọng số theo biến động thế cờ (TB) và trung bình điều hòa (ĐH); điểm ván là trung bình cộng của hai giá trị."
+                >
+                  <span>TB {breakdown.weighted.toFixed(1)}%</span>
+                  <span>ĐH {breakdown.harmonic.toFixed(1)}%</span>
+                </div>
+              ) : (
+                <span className="accuracy-breakdown is-empty">Chưa đủ dữ liệu</span>
+              )}
             </div>
           );
         })}
+      </div>
+      <p className="summary-formula" title={summary.accuracyNote}>
+        Điểm ván = trung bình của trung bình có trọng số theo biến động và trung bình điều hòa.
+        Nước tốt nhất của Stockfish được chuẩn hóa 100%.
+      </p>
+
+      <div className="counts-section">
+        <p className="summary-caption">Phân loại nước đi</p>
+        <div className="counts-grid">
+          {sides.map((side) => {
+            const counts = summary.counts[side.key];
+            return (
+              <div className="counts-card" key={side.key}>
+                <div className="counts-side-head">
+                  <img src={side.king} alt="" draggable={false} />
+                  <span>{side.label}</span>
+                </div>
+                <div className="counts-rows">
+                  {CLASSIFICATION_ORDER.map((key) => {
+                    const count = counts[key] ?? 0;
+                    return (
+                      <span
+                        key={key}
+                        className={`count-row class-${key} ${count === 0 ? 'is-zero' : ''}`}
+                        title={`${side.label}: ${count} nước · ${CLASSIFICATION_LABELS[key]} — ${CLASSIFICATION_DESCRIPTIONS[key]}`}
+                        aria-label={`${side.label}, ${CLASSIFICATION_LABELS[key]}: ${count}`}
+                      >
+                        <span className="count-icon" aria-hidden="true">
+                          <ClassIcon classification={key} size={12} strokeWidth={2.8} />
+                        </span>
+                        <span className="count-label">{CLASSIFICATION_LABELS[key]}</span>
+                        <span className="count-value">{count}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
@@ -152,14 +201,19 @@ export function ReviewView({
   limits,
   llmSettings,
   onOpenSettings,
+  boardPreferences,
+  onBoardPreferencesChange,
 }: ReviewViewProps) {
   const { session } = review;
+  const stepNext = review.stepNext;
   const [explore, setExplore] = useState<ExploreState | null>(null);
   const [live, setLive] = useState<LiveState | null>(null);
   const [explanations, setExplanations] = useState<Record<number, ExplanationState>>({});
   const [importOrientation, setImportOrientation] = useState<Orientation>('white');
+  const [replaying, setReplaying] = useState(false);
   const llmAbortRef = useRef<Map<number, AbortController>>(new Map());
 
+  const { showArrow, animatePieces, animationMs, replaySpeed } = boardPreferences;
   const sessionId = session?.id ?? null;
 
   useEffect(() => {
@@ -168,6 +222,7 @@ export function ReviewView({
     setExplanations({});
     setExplore(null);
     setLive(null);
+    setReplaying(false);
   }, [sessionId]);
 
   useEffect(() => {
@@ -271,6 +326,21 @@ export function ReviewView({
     };
   }, [engine, explore, exploreActive]);
 
+  // ----- Auto replay -----
+  useEffect(() => {
+    if (!replaying || !active || showImport || explore || !game) return;
+    if (selectedPly >= totalPlies) {
+      setReplaying(false);
+      return;
+    }
+    const speed = Math.max(0.5, Math.min(2, Number(replaySpeed) || 1));
+    const delay = Math.round(1150 / speed);
+    const timer = window.setTimeout(() => {
+      stepNext();
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [replaying, active, showImport, explore, game, selectedPly, totalPlies, replaySpeed, stepNext]);
+
   const listMoves: MoveListItem[] = useMemo(
     () =>
       moves.map((move) => ({
@@ -303,11 +373,13 @@ export function ReviewView({
   }
 
   function handleSelectPly(ply: number) {
+    setReplaying(false);
     clearExplore();
     review.selectPly(ply);
   }
 
   function handleExitExplore() {
+    setReplaying(false);
     clearExplore();
   }
 
@@ -335,6 +407,7 @@ export function ReviewView({
 
   function handlePrev() {
     if (showImport) return;
+    setReplaying(false);
     if (explore) {
       popExploreMove();
       return;
@@ -344,19 +417,32 @@ export function ReviewView({
 
   function handleNext() {
     if (showImport || explore) return;
+    setReplaying(false);
     review.stepNext();
   }
 
   function handleFirst() {
     if (showImport) return;
+    setReplaying(false);
     clearExplore();
     review.goFirst();
   }
 
   function handleLast() {
     if (showImport || explore) return;
+    setReplaying(false);
     clearExplore();
     review.goLast();
+  }
+
+  function handleReplayToggle() {
+    if (showImport || explore || !game) return;
+    if (replaying) {
+      setReplaying(false);
+      return;
+    }
+    if (selectedPly >= totalPlies) review.goFirst();
+    setReplaying(true);
   }
 
   function handleFlip() {
@@ -375,6 +461,7 @@ export function ReviewView({
     } catch {
       return;
     }
+    setReplaying(false);
     const uci = `${moved.from}${moved.to}${moved.promotion || ''}`;
     const record = { san: moved.san, uci, from: moved.from, to: moved.to };
 
@@ -405,6 +492,7 @@ export function ReviewView({
   }
 
   function handleOpenImport() {
+    setReplaying(false);
     clearExplore();
     review.openImport();
   }
@@ -476,6 +564,7 @@ export function ReviewView({
         return;
       }
       if (document.querySelector('.modal-backdrop')) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
 
       if (event.key === 'ArrowLeft') {
         event.preventDefault();
@@ -489,6 +578,10 @@ export function ReviewView({
       } else if (event.key === 'End') {
         event.preventDefault();
         handleLast();
+      } else if (event.key === ' ') {
+        if (target && (target.tagName === 'BUTTON' || target.tagName === 'A')) return;
+        event.preventDefault();
+        handleReplayToggle();
       }
     }
 
@@ -518,6 +611,11 @@ export function ReviewView({
       : reviewedMove && !reviewedMove.isBest && reviewedMove.bestSan
         ? `Stockfish đề xuất ${reviewedMove.bestSan} thay cho ${reviewedMove.san}`
         : 'nước đã đi trùng nước tốt nhất của Stockfish';
+  const boardMark: Classification | null =
+    !showImport && !explore && reviewedMove ? reviewedMove.classification : null;
+  const selectedMoveLabel = selectedMeta
+    ? `${selectedMeta.moveNumber}${selectedMeta.color === 'w' ? '.' : '...'} ${selectedMeta.san}`
+    : '';
 
   return (
     <section className={active ? 'view' : 'view is-hidden'} aria-hidden={!active}>
@@ -531,6 +629,10 @@ export function ReviewView({
               interactive={active && !showImport && Boolean(game)}
               lastMove={showImport ? null : boardLastMove}
               arrow={boardArrow}
+              showArrow={showArrow}
+              animatePieces={animatePieces}
+              animationMs={animationMs}
+              mark={boardMark}
               onMove={handleBoardMove}
               boardLabel="Bàn cờ phân tích"
             />
@@ -553,23 +655,35 @@ export function ReviewView({
                   <GitBranch size={15} strokeWidth={2.3} />
                   Đang thử biến
                 </span>
-                <button type="button" className="tool-btn tool-btn-wide" onClick={handleExitExplore}>
-                  <Undo2 size={17} strokeWidth={2.2} />
-                  Quay lại ván
-                </button>
-                <button
-                  type="button"
-                  className="tool-btn"
-                  title="Lật bàn cờ"
-                  aria-label="Lật bàn cờ"
-                  onClick={handleFlip}
-                >
-                  <ArrowDownUp size={18} strokeWidth={2.3} />
-                </button>
+                <div className="toolbar-cluster">
+                  <button type="button" className="tool-btn tool-btn-wide" onClick={handleExitExplore}>
+                    <Undo2 size={17} strokeWidth={2.2} />
+                    Quay lại ván
+                  </button>
+                  <button
+                    type="button"
+                    className={`tool-btn tool-toggle ${showArrow ? 'is-active' : ''}`}
+                    title={showArrow ? 'Ẩn mũi tên gợi ý' : 'Hiện mũi tên gợi ý'}
+                    aria-label={showArrow ? 'Ẩn mũi tên gợi ý' : 'Hiện mũi tên gợi ý'}
+                    aria-pressed={showArrow}
+                    onClick={() => onBoardPreferencesChange({ showArrow: !showArrow })}
+                  >
+                    <MoveUpRight size={18} strokeWidth={2.3} />
+                  </button>
+                  <button
+                    type="button"
+                    className="tool-btn"
+                    title="Lật bàn cờ"
+                    aria-label="Lật bàn cờ"
+                    onClick={handleFlip}
+                  >
+                    <ArrowDownUp size={18} strokeWidth={2.3} />
+                  </button>
+                </div>
               </>
             ) : (
               <>
-                <div className="tool-group">
+                <div className="tool-group" role="group" aria-label="Điều hướng nước đi">
                   <button
                     type="button"
                     className="tool-btn"
@@ -611,25 +725,72 @@ export function ReviewView({
                     <ChevronLast size={20} strokeWidth={2.2} />
                   </button>
                 </div>
+
                 <span className="ply-counter" aria-label="Vị trí hiện tại">
                   {selectedPly}/{totalPlies}
                 </span>
-                <button
-                  type="button"
-                  className="tool-btn"
-                  title="Lật bàn cờ"
-                  aria-label="Lật bàn cờ"
-                  onClick={handleFlip}
-                >
-                  <ArrowDownUp size={18} strokeWidth={2.3} />
-                </button>
+
+                <div className="toolbar-cluster">
+                  <div className="tool-group" role="group" aria-label="Phát lại tự động">
+                    <button
+                      type="button"
+                      className={`tool-btn ${replaying ? 'is-active' : ''}`}
+                      title={replaying ? 'Tạm dừng phát lại (Space)' : 'Tự động phát lại (Space)'}
+                      aria-label={replaying ? 'Tạm dừng phát lại' : 'Tự động phát lại'}
+                      aria-pressed={replaying}
+                      disabled={!game || totalPlies === 0}
+                      onClick={handleReplayToggle}
+                    >
+                      {replaying ? (
+                        <Pause size={17} strokeWidth={2.4} />
+                      ) : (
+                        <Play size={17} strokeWidth={2.4} />
+                      )}
+                    </button>
+                    <select
+                      className="speed-select"
+                      aria-label="Tốc độ phát lại"
+                      title="Tốc độ phát lại"
+                      value={replaySpeed}
+                      onChange={(event) =>
+                        onBoardPreferencesChange({ replaySpeed: Number(event.target.value) })
+                      }
+                    >
+                      {REPLAY_SPEEDS.map((speed) => (
+                        <option key={speed} value={speed}>
+                          {speed}×
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    className={`tool-btn tool-toggle ${showArrow ? 'is-active' : ''}`}
+                    title={showArrow ? 'Ẩn mũi tên gợi ý' : 'Hiện mũi tên gợi ý'}
+                    aria-label={showArrow ? 'Ẩn mũi tên gợi ý' : 'Hiện mũi tên gợi ý'}
+                    aria-pressed={showArrow}
+                    onClick={() => onBoardPreferencesChange({ showArrow: !showArrow })}
+                  >
+                    <MoveUpRight size={18} strokeWidth={2.3} />
+                  </button>
+                  <button
+                    type="button"
+                    className="tool-btn"
+                    title="Lật bàn cờ"
+                    aria-label="Lật bàn cờ"
+                    onClick={handleFlip}
+                  >
+                    <ArrowDownUp size={18} strokeWidth={2.3} />
+                  </button>
+                </div>
               </>
             )}
           </div>
 
-          {arrowCaption && (
+          {showArrow && arrowCaption && (
             <p className="board-arrow-caption">
-              <span className="board-arrow-glyph" aria-hidden="true">➜</span> Mũi tên xanh: {arrowCaption}
+              <MoveUpRight size={14} strokeWidth={2.6} aria-hidden="true" />
+              Mũi tên xanh: {arrowCaption}
             </p>
           )}
         </div>
@@ -653,6 +814,12 @@ export function ReviewView({
               <div>
                 <p className="eyebrow">Phân tích Stockfish</p>
                 <h2>{resultTitle}</h2>
+                {session?.game && (
+                  <p className="review-engine-line">
+                    {session.engine?.name || engineName} · độ sâu {session.depth}
+                    {session.engine?.nnue ? ` · NNUE ${session.engine.nnue}` : ''}
+                  </p>
+                )}
               </div>
               <button
                 type="button"
@@ -706,6 +873,18 @@ export function ReviewView({
 
             {game && (
               <>
+                {totalPlies > 0 && (
+                  <div className="chart-card">
+                    <EvalChart
+                      moves={moves}
+                      reviewed={session?.reviewed ?? {}}
+                      selectedPly={selectedPly}
+                      onSelectPly={handleSelectPly}
+                      inProgress={session?.status === 'running'}
+                    />
+                  </div>
+                )}
+
                 <div className="moves-card">
                   <MoveList
                     moves={listMoves}
@@ -738,7 +917,7 @@ export function ReviewView({
                   />
                 ) : selectedMeta ? (
                   <PendingCoachCard
-                    title={`${selectedMeta.moveNumber}${selectedMeta.color === 'w' ? '.' : '...'} ${selectedMeta.san}`}
+                    title={selectedMoveLabel}
                     pending={session?.status === 'running'}
                     failed={session?.status === 'error'}
                   />

@@ -1,9 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { DragEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, DragEvent } from 'react';
 import { Chess } from 'chess.js';
 import type { Move, Square } from 'chess.js';
-import { formatEval, whiteWinPercent } from '../lib/format';
-import type { BoardMoveInput, EngineScore, Orientation } from '../lib/types';
+import { ClassIcon } from './ClassBadge';
+import {
+  CLASSIFICATION_DESCRIPTIONS,
+  CLASSIFICATION_LABELS,
+  formatEval,
+  whiteWinPercent,
+} from '../lib/format';
+import type { BoardMoveInput, Classification, EngineScore, Orientation } from '../lib/types';
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as const;
 const RANKS = [8, 7, 6, 5, 4, 3, 2, 1] as const;
@@ -22,6 +28,10 @@ function pieceCode(color: string, type: string): string {
   return `${color}${type.toUpperCase()}`;
 }
 
+function pieceSrc(color: string, type: string): string {
+  return `/pieces/staunty/${pieceCode(color, type)}.svg`;
+}
+
 export interface BoardArrow {
   from: string;
   to: string;
@@ -36,6 +46,14 @@ interface ChessBoardProps {
   lastMove?: { from: string; to: string } | null;
   /** Stockfish's suggested move, drawn as a green arrow over the board. */
   arrow?: BoardArrow | null;
+  /** User preference: hide the suggested-move arrow while keeping analysis data. */
+  showArrow?: boolean;
+  /** Slide moved pieces between positions (respects reduced-motion). */
+  animatePieces?: boolean;
+  /** Slide duration in milliseconds (clamped to 180–220ms). */
+  animationMs?: number;
+  /** Classification of the move that led to this position; shown on the board corner. */
+  mark?: Classification | null;
   onMove?: (move: BoardMoveInput, san: string) => void;
   boardLabel?: string;
 }
@@ -50,14 +68,28 @@ function squareCenter(square: string, orientation: Orientation): { x: number; y:
   return { x: col * 100 + 50, y: row * 100 + 50 };
 }
 
+function displayCoords(
+  square: string,
+  orientation: Orientation,
+): { col: number; row: number } | null {
+  if (!/^[a-h][1-8]$/.test(square)) return null;
+  const file = square.charCodeAt(0) - 97;
+  const rank = square.charCodeAt(1) - 48;
+  return {
+    col: orientation === 'white' ? file : 7 - file,
+    row: orientation === 'white' ? 8 - rank : rank - 1,
+  };
+}
+
 interface ArrowGeometry {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
+  path: string;
   head: string;
 }
 
+/**
+ * Smooth curved arrow with a balanced arrowhead. The path is a quadratic
+ * Bézier curve ending at the arrowhead base, aligned with the curve tangent.
+ */
 function buildArrowGeometry(arrow: BoardArrow, orientation: Orientation): ArrowGeometry | null {
   const start = squareCenter(arrow.from, orientation);
   const end = squareCenter(arrow.to, orientation);
@@ -68,26 +100,209 @@ function buildArrowGeometry(arrow: BoardArrow, orientation: Orientation): ArrowG
   const length = Math.hypot(dx, dy);
   const ux = dx / length;
   const uy = dy / length;
-  const tipX = end.x - ux * 26;
-  const tipY = end.y - uy * 26;
-  const baseX = tipX - ux * 54;
-  const baseY = tipY - uy * 54;
-  const perpX = -uy * 31;
-  const perpY = ux * 31;
+  const perpX = -uy;
+  const perpY = ux;
+
+  // Leave a little room around the origin piece and stop just short of the
+  // destination centre so the arrowhead stays clear of the piece.
+  const tailX = start.x + ux * 10;
+  const tailY = start.y + uy * 10;
+  const tipX = end.x - ux * 14;
+  const tipY = end.y - uy * 14;
+
+  // Gentle bow to the side; clamped so long arrows stay on the board.
+  const bow = Math.min(46, Math.max(16, length * 0.13));
+  const midX = (tailX + tipX) / 2;
+  const midY = (tailY + tipY) / 2;
+  const controlX = Math.max(20, Math.min(780, midX + perpX * bow));
+  const controlY = Math.max(20, Math.min(780, midY + perpY * bow));
+
+  // Tangent at the end of the quadratic curve points from control to tip.
+  const tanX = tipX - controlX;
+  const tanY = tipY - controlY;
+  const tanLength = Math.hypot(tanX, tanY) || 1;
+  const tx = tanX / tanLength;
+  const ty = tanY / tanLength;
+  const headLength = Math.min(62, Math.max(42, length * 0.24));
+  const headHalfWidth = headLength * 0.48;
+  const baseX = tipX - tx * headLength;
+  const baseY = tipY - ty * headLength;
+  const sideX = -ty * headHalfWidth;
+  const sideY = tx * headHalfWidth;
 
   return {
-    x1: start.x,
-    y1: start.y,
-    x2: baseX + ux * 6,
-    y2: baseY + uy * 6,
-    head: `${tipX},${tipY} ${baseX + perpX},${baseY + perpY} ${baseX - perpX},${baseY - perpY}`,
+    path: `M ${tailX.toFixed(1)} ${tailY.toFixed(1)} Q ${controlX.toFixed(1)} ${controlY.toFixed(1)} ${baseX.toFixed(1)} ${baseY.toFixed(1)}`,
+    head: [
+      `${tipX.toFixed(1)},${tipY.toFixed(1)}`,
+      `${(baseX + sideX).toFixed(1)},${(baseY + sideY).toFixed(1)}`,
+      `${(baseX - sideX).toFixed(1)},${(baseY - sideY).toFixed(1)}`,
+    ].join(' '),
   };
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
 }
 
 interface PromotionState {
   from: Square;
   to: Square;
   color: 'w' | 'b';
+}
+
+type BoardPieces = Map<string, { type: string; color: 'w' | 'b' }>;
+
+interface SlideItem {
+  piece: { type: string; color: 'w' | 'b' };
+  fromX: number;
+  fromY: number;
+  dx: number;
+  dy: number;
+  toSquare: string;
+}
+
+interface SlideState {
+  id: number;
+  duration: number;
+  items: SlideItem[];
+  hideSquares: string[];
+}
+
+function compatiblePieceTypes(fromType: string, toType: string): boolean {
+  if (fromType === toType) return true;
+  const promoted = new Set(['q', 'r', 'b', 'n']);
+  // Forward promotion (pawn -> piece) or backward navigation (piece -> pawn).
+  return (fromType === 'p' && promoted.has(toType)) || (toType === 'p' && promoted.has(fromType));
+}
+
+function slideItem(
+  piece: { type: string; color: 'w' | 'b' },
+  fromSquare: string,
+  toSquare: string,
+  orientation: Orientation,
+): SlideItem | null {
+  const fromCoords = displayCoords(fromSquare, orientation);
+  const toCoords = displayCoords(toSquare, orientation);
+  if (!fromCoords || !toCoords) return null;
+  return {
+    piece,
+    fromX: fromCoords.col,
+    fromY: fromCoords.row,
+    dx: toCoords.col - fromCoords.col,
+    dy: toCoords.row - fromCoords.row,
+    toSquare,
+  };
+}
+
+/**
+ * Derive the sliding piece(s) purely from the board difference. Because the
+ * same routine is used for forward and backward history navigation, any piece
+ * that disappeared from square A and reappeared as the same (or promoted)
+ * piece on square B slides from A to B — regardless of which move the target
+ * position highlights as its `lastMove`.
+ *
+ * Handles normal moves, captures (including restored captures when stepping
+ * backwards), castling (king + rook), en passant and promotions. Captured
+ * pieces appear/disappear instantly; on backward captures the restored piece
+ * is hidden under the gliding piece until the slide finishes.
+ */
+function buildSlideState(
+  prevBoard: BoardPieces,
+  nextBoard: BoardPieces,
+  orientation: Orientation,
+): { items: SlideItem[]; hideSquares: string[] } {
+  const squares = new Set<string>([...prevBoard.keys(), ...nextBoard.keys()]);
+  const removed: Array<{ square: string; piece: { type: string; color: 'w' | 'b' } }> = [];
+  const added: Array<{ square: string; piece: { type: string; color: 'w' | 'b' } }> = [];
+
+  for (const square of squares) {
+    const before = prevBoard.get(square);
+    const after = nextBoard.get(square);
+    if (before && after && before.type === after.type && before.color === after.color) continue;
+    if (before) removed.push({ square, piece: before });
+    if (after) added.push({ square, piece: after });
+  }
+
+  // A real legal half-move changes at most two own pieces (castling) and
+  // removes at most two pieces (moving piece + captured piece). Anything
+  // larger is an arbitrary FEN jump (new game, imported position, ...).
+  if (added.length === 0 || added.length > 2 || removed.length === 0 || removed.length > 2) {
+    return { items: [], hideSquares: [] };
+  }
+
+  const usedRemoved = new Set<number>();
+  const pairedAdded = new Set<number>();
+  const items: SlideItem[] = [];
+  const hidden = new Set<string>();
+
+  added.forEach((target, targetIndex) => {
+    let bestIndex = -1;
+    let bestScore = -Infinity;
+    removed.forEach((source, sourceIndex) => {
+      if (usedRemoved.has(sourceIndex) || source.square === target.square) return;
+      if (source.piece.color !== target.piece.color) return;
+      if (!compatiblePieceTypes(source.piece.type, target.piece.type)) return;
+      let score = source.piece.type === target.piece.type ? 10 : 2;
+      const fromCoords = displayCoords(source.square, orientation);
+      const toCoords = displayCoords(target.square, orientation);
+      if (fromCoords && toCoords) {
+        const distance =
+          Math.abs(fromCoords.col - toCoords.col) + Math.abs(fromCoords.row - toCoords.row);
+        score -= distance * 0.05;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestIndex = sourceIndex;
+      }
+    });
+    if (bestIndex < 0) return;
+    usedRemoved.add(bestIndex);
+    pairedAdded.add(targetIndex);
+    const source = removed[bestIndex];
+    const item = slideItem(target.piece, source.square, target.square, orientation);
+    if (!item) return;
+    items.push(item);
+    hidden.add(target.square);
+    // Backward capture: the captured piece is restored on the square the
+    // moving piece just left. Hide it until the slide overlay is removed.
+    const restored = nextBoard.get(source.square);
+    if (restored) hidden.add(source.square);
+  });
+
+  if (items.length === 0 || pairedAdded.size !== items.length) {
+    return { items: [], hideSquares: [] };
+  }
+
+  // Any remaining newly appeared piece must be a captured piece restored by
+  // stepping backwards: either on the square the mover just left (normal
+  // capture) or on the adjacent square of an en passant capture. The restored
+  // piece is always the opposite color and next to the sliding path.
+  for (let index = 0; index < added.length; index += 1) {
+    if (pairedAdded.has(index)) continue;
+    const target = added[index];
+    const targetCoords = displayCoords(target.square, orientation);
+    const restoredByBackwardCapture =
+      Boolean(targetCoords) &&
+      Boolean(usedRemoved.size) &&
+      items.every((item) => item.piece.color !== target.piece.color) &&
+      items.some((item) => {
+        const sourceCoords = { col: item.fromX, row: item.fromY };
+        const destCoords = { col: item.fromX + item.dx, row: item.fromY + item.dy };
+        const adjacent = (point: { col: number; row: number }) =>
+          Math.max(Math.abs(point.col - targetCoords!.col), Math.abs(point.row - targetCoords!.row)) <= 1;
+        return adjacent(sourceCoords) || adjacent(destCoords);
+      });
+    if (!restoredByBackwardCapture) {
+      return { items: [], hideSquares: [] };
+    }
+    hidden.add(target.square);
+  }
+
+  return { items, hideSquares: [...hidden] };
 }
 
 export function ChessBoard({
@@ -97,6 +312,10 @@ export function ChessBoard({
   movableColor = null,
   lastMove = null,
   arrow = null,
+  showArrow = true,
+  animatePieces = true,
+  animationMs = 200,
+  mark = null,
   onMove,
   boardLabel = 'Bàn cờ',
 }: ChessBoardProps) {
@@ -123,7 +342,7 @@ export function ChessBoard({
   const displayedRanks = orientation === 'white' ? [...RANKS] : [...RANKS].reverse();
 
   const pieces = useMemo(() => {
-    const map = new Map<string, { type: string; color: 'w' | 'b' }>();
+    const map: BoardPieces = new Map();
     for (const row of game.board()) {
       for (const cell of row) {
         if (cell) map.set(cell.square, { type: cell.type, color: cell.color });
@@ -131,6 +350,121 @@ export function ChessBoard({
     }
     return map;
   }, [game]);
+
+  // ----- Piece slide animation -----
+  const [slide, setSlide] = useState<SlideState | null>(null);
+  const [hiddenSquares, setHiddenSquares] = useState<Set<string>>(() => new Set());
+  const prevBoardRef = useRef<{ fen: string; orientation: Orientation; board: BoardPieces } | null>(
+    null,
+  );
+  const slideTimerRef = useRef<number | null>(null);
+  const slideIdRef = useRef(0);
+
+  useLayoutEffect(() => {
+    const prev = prevBoardRef.current;
+    if (!prev) {
+      prevBoardRef.current = { fen, orientation, board: pieces };
+      return;
+    }
+    if (prev.fen === fen) {
+      if (prev.orientation !== orientation) {
+        if (slideTimerRef.current !== null) {
+          window.clearTimeout(slideTimerRef.current);
+          slideTimerRef.current = null;
+          slideIdRef.current += 1;
+          setSlide(null);
+          setHiddenSquares(new Set());
+        }
+        prevBoardRef.current = { fen, orientation, board: pieces };
+      }
+      return;
+    }
+
+    const previousBoard = prev.board;
+    const previousOrientation = prev.orientation;
+    prevBoardRef.current = { fen, orientation, board: pieces };
+
+    const duration = Math.max(180, Math.min(220, Math.round(Number(animationMs) || 200)));
+    if (!animatePieces || previousOrientation !== orientation || prefersReducedMotion()) {
+      if (slideTimerRef.current !== null) {
+        window.clearTimeout(slideTimerRef.current);
+        slideTimerRef.current = null;
+        slideIdRef.current += 1;
+        setSlide(null);
+        setHiddenSquares(new Set());
+      }
+      return;
+    }
+
+    const { items, hideSquares } = buildSlideState(previousBoard, pieces, orientation);
+    if (items.length === 0) {
+      if (slideTimerRef.current !== null) {
+        window.clearTimeout(slideTimerRef.current);
+        slideTimerRef.current = null;
+        slideIdRef.current += 1;
+        setSlide(null);
+        setHiddenSquares(new Set());
+      }
+      return;
+    }
+
+    if (slideTimerRef.current !== null) window.clearTimeout(slideTimerRef.current);
+    const id = ++slideIdRef.current;
+    setSlide({ id, duration, items, hideSquares });
+    setHiddenSquares(new Set(hideSquares));
+    slideTimerRef.current = window.setTimeout(() => {
+      slideTimerRef.current = null;
+      setSlide((current) => (current && current.id === id ? null : current));
+      setHiddenSquares((current) => (current.size === 0 ? current : new Set()));
+    }, duration + 45);
+  }, [fen, orientation, animatePieces, animationMs, pieces]);
+
+  useEffect(() => {
+    return () => {
+      if (slideTimerRef.current !== null) window.clearTimeout(slideTimerRef.current);
+    };
+  }, []);
+
+  // ----- Animated arrow -----
+  const [shownArrow, setShownArrow] = useState<{
+    arrow: BoardArrow;
+    phase: 'in' | 'out';
+    seq: number;
+    orientation: Orientation;
+  } | null>(null);
+  const arrowSeqRef = useRef(0);
+  const arrowActive = showArrow && arrow ? arrow : null;
+  const arrowFrom = arrowActive?.from;
+  const arrowTo = arrowActive?.to;
+
+  useLayoutEffect(() => {
+    if (arrowFrom && arrowTo) {
+      setShownArrow((prev) => {
+        if (
+          prev &&
+          prev.phase === 'in' &&
+          prev.orientation === orientation &&
+          prev.arrow.from === arrowFrom &&
+          prev.arrow.to === arrowTo
+        ) {
+          return prev;
+        }
+        arrowSeqRef.current += 1;
+        return {
+          arrow: { from: arrowFrom, to: arrowTo },
+          phase: 'in',
+          seq: arrowSeqRef.current,
+          orientation,
+        };
+      });
+      return;
+    }
+    setShownArrow((prev) => (prev && prev.phase === 'in' ? { ...prev, phase: 'out' } : prev));
+    const timer = window.setTimeout(() => {
+      setShownArrow((prev) => (prev && prev.phase === 'out' ? null : prev));
+    }, 170);
+    return () => window.clearTimeout(timer);
+  }, [arrowFrom, arrowTo, orientation]);
 
   const turn = game.turn();
   const canControl = interactive && !promotion && (movableColor === null || movableColor === turn);
@@ -250,9 +584,16 @@ export function ChessBoard({
     commitMove(from, to, piece);
   }
 
-  const promotionCol = promotion ? displayedFiles.indexOf(promotion.to[0] as (typeof FILES)[number]) : 0;
-  const promotionRow = promotion ? displayedRanks.indexOf(Number(promotion.to[1]) as (typeof RANKS)[number]) : 0;
-  const arrowGeometry = arrow ? buildArrowGeometry(arrow, orientation) : null;
+  const promotionCol = promotion
+    ? displayedFiles.indexOf(promotion.to[0] as (typeof FILES)[number])
+    : 0;
+  const promotionRow = promotion
+    ? displayedRanks.indexOf(Number(promotion.to[1]) as (typeof RANKS)[number])
+    : 0;
+  const arrowGeometry = shownArrow
+    ? buildArrowGeometry(shownArrow.arrow, shownArrow.orientation)
+    : null;
+  const markCoords = mark && lastMove ? displayCoords(lastMove.to, orientation) : null;
 
   return (
     <div
@@ -292,6 +633,7 @@ export function ChessBoard({
                 isCapture ? 'is-capture' : '',
                 isCheck ? 'is-check' : '',
                 dragFrom === square ? 'is-dragging' : '',
+                hiddenSquares.has(square) ? 'is-slide-target' : '',
               ]
                 .filter(Boolean)
                 .join(' ')}
@@ -304,11 +646,13 @@ export function ChessBoard({
             >
               {colIndex === 0 && <span className="coord coord-rank">{rank}</span>}
               {rowIndex === 7 && <span className="coord coord-file">{file}</span>}
-              {isTarget && <span className={`move-hint ${isCapture ? 'is-capture' : ''}`} aria-hidden="true" />}
+              {isTarget && (
+                <span className={`move-hint ${isCapture ? 'is-capture' : ''}`} aria-hidden="true" />
+              )}
               {piece && (
                 <img
                   className="piece"
-                  src={`/pieces/staunty/${pieceCode(piece.color, piece.type)}.svg`}
+                  src={pieceSrc(piece.color, piece.type)}
                   alt=""
                   draggable={canDragPiece}
                   onDragStart={(event) => handleDragStart(event, square)}
@@ -320,17 +664,58 @@ export function ChessBoard({
         }),
       )}
 
-      {arrowGeometry && (
+      {slide && slide.items.length > 0 && (
+        <div className="piece-slide-layer" aria-hidden="true">
+          {slide.items.map((item, index) => (
+            <div
+              key={`${slide.id}-${index}`}
+              className="piece-slide"
+              style={
+                {
+                  left: `${item.fromX * 12.5}%`,
+                  top: `${item.fromY * 12.5}%`,
+                  animationDuration: `${slide.duration}ms`,
+                  '--slide-dx': `${item.dx * 100}%`,
+                  '--slide-dy': `${item.dy * 100}%`,
+                } as CSSProperties
+              }
+            >
+              <img
+                className="piece"
+                src={pieceSrc(item.piece.color, item.piece.type)}
+                alt=""
+                draggable={false}
+              />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {shownArrow && arrowGeometry && (
         <svg className="board-arrow" viewBox="0 0 800 800" aria-hidden="true" focusable="false">
-          <line
-            className="board-arrow-line"
-            x1={arrowGeometry.x1}
-            y1={arrowGeometry.y1}
-            x2={arrowGeometry.x2}
-            y2={arrowGeometry.y2}
-          />
-          <polygon className="board-arrow-head" points={arrowGeometry.head} />
+          <g
+            key={`${shownArrow.seq}-${shownArrow.orientation}`}
+            className={`board-arrow-shape ${shownArrow.phase === 'out' ? 'is-leaving' : 'is-entering'}`}
+          >
+            <path className="board-arrow-line" d={arrowGeometry.path} />
+            <polygon className="board-arrow-head" points={arrowGeometry.head} />
+          </g>
         </svg>
+      )}
+
+      {mark && markCoords && (
+        <div
+          className={`board-mark mark-${mark}`}
+          style={{
+            left: `calc(${(markCoords.col + 1) * 12.5}% - 5px)`,
+            top: `calc(${(markCoords.row + 1) * 12.5}% - 5px)`,
+          }}
+          title={`${CLASSIFICATION_LABELS[mark]} — ${CLASSIFICATION_DESCRIPTIONS[mark]}`}
+          aria-label={CLASSIFICATION_LABELS[mark]}
+          role="img"
+        >
+          <ClassIcon classification={mark} size={13} strokeWidth={2.9} />
+        </div>
       )}
 
       {promotion && (
@@ -358,7 +743,7 @@ export function ChessBoard({
                 aria-label={`Phong cấp ${PIECE_NAMES[piece]}`}
                 onClick={() => handlePromotionPick(piece)}
               >
-                <img src={`/pieces/staunty/${pieceCode(promotion.color, piece)}.svg`} alt="" draggable={false} />
+                <img src={pieceSrc(promotion.color, piece)} alt="" draggable={false} />
               </button>
             ))}
           </div>

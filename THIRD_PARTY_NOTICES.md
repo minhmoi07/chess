@@ -9,6 +9,7 @@ Dự án dùng các thành phần mã nguồn mở sau:
 | Bộ quân cờ Staunty (tác giả sadsnake1) | CC BY-NC-SA 4.0 | https://github.com/lichess-org/lila/tree/master/public/piece/staunty |
 | Phông chữ Nunito | SIL Open Font License 1.1 | https://github.com/googlefonts/nunito (văn bản giấy phép: `public/fonts/OFL.txt`) |
 | Lucide Icons (`lucide-react`) | ISC | https://lucide.dev |
+| Dữ liệu khai cuộc Lichess `chess-openings` (đóng gói trong `server/review/openings.json`) | CC0-1.0 | https://github.com/lichess-org/chess-openings |
 | chess.js | BSD-2-Clause | https://github.com/jhlywa/chess.js |
 | React, React DOM | MIT | https://react.dev |
 | Express | MIT | https://expressjs.com |
@@ -20,4 +21,6 @@ Dự án dùng các thành phần mã nguồn mở sau:
 - **Stockfish** không được đưa vào kho mã nguồn. Script `scripts/install-stockfish.sh` tải bản phát hành chính thức từ GitHub về `engine/stockfish` trên máy chủ. Stockfish là phần mềm tự do theo GPL-3.0-or-later; nếu bạn phân phối lại bản đã chỉnh sửa hoặc binary kèm sản phẩm, hãy tuân thủ GPL.
 - **Bộ quân cờ Staunty** theo giấy phép CC BY-NC-SA 4.0 (ghi công tác giả, không dùng cho mục đích thương mại, chia sẻ tương tự). Nếu triển khai cho mục đích thương mại, hãy thay bằng bộ quân cờ khác có giấy phép phù hợp trong `public/pieces/staunty/`.
 - **Cloudflare cloudflared** không được đưa vào kho mã nguồn. Script `scripts/quick-tunnel.sh` tải binary chính thức về `bin/cloudflared` khi chạy Cloudflare Quick Tunnel (hoặc dùng bản đã cài trong `PATH`). Việc dùng Quick Tunnel còn tuân theo điều khoản dịch vụ của Cloudflare.
+- **Dữ liệu khai cuộc Lichess `chess-openings`** được phát hành theo CC0-1.0 (phạm vi công cộng). Tệp `server/review/openings.json` được tạo bởi `scripts/build-openings.mjs` từ bộ dữ liệu này (7.717 thế cờ, tối đa 20 nước rưỡi); không cần ghi công theo giấy phép nhưng dự án vẫn ghi rõ nguồn.
 - **AI huấn luyện viên** chỉ là lời giải thích dựa trên dữ liệu Stockfish do người dùng tự cấu hình endpoint và model. Ứng dụng không đi kèm API key hay model AI nào.
+- Dự án không liên kết với Chess.com và không sử dụng hình ảnh, biểu tượng hay tài nguyên độc quyền của Chess.com. Bộ biểu tượng dùng Lucide (ISC) và hệ màu tự thiết kế; phương pháp phân loại/độ chính xác được ghi rõ trong `README.MD`, không tuyên bố trùng khớp với sản phẩm thương mại nào.

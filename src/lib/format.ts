@@ -1,32 +1,79 @@
 import type { Classification, Color, EngineScore, GameResult, ReviewedMove } from './types';
 
 export const CLASSIFICATION_LABELS: Record<Classification, string> = {
+  brilliant: 'Đỉnh cao',
+  great: 'Tuyệt vời',
   best: 'Tốt nhất',
   excellent: 'Xuất sắc',
   good: 'Tốt',
+  book: 'Lý thuyết',
+  forced: 'Bắt buộc',
   inaccuracy: 'Không chính xác',
   mistake: 'Sai lầm',
+  miss: 'Bỏ lỡ',
   blunder: 'Sai nghiêm trọng',
 };
 
+export const CLASSIFICATION_DESCRIPTIONS: Record<Classification, string> = {
+  brilliant: 'Nước đi hay nhất kèm hy sinh quân hợp lý, đem lại lợi thế rõ rệt.',
+  great: 'Nước đi hay nhất mang tính quyết định, chỉ có một phương án giữ được ưu thế.',
+  best: 'Nước tốt nhất mà Stockfish tìm được.',
+  excellent: 'Gần như tốt nhất, gần như không làm mất lợi thế.',
+  good: 'Nước hợp lý, chỉ mất một chút lợi thế.',
+  book: 'Nước đi nằm trong lý thuyết khai cuộc đã biết.',
+  forced: 'Chỉ có một nước hợp lệ duy nhất trong thế cờ.',
+  inaccuracy: 'Nước đi chưa chính xác, làm giảm đáng kể lợi thế.',
+  mistake: 'Nước đi sai lầm, làm mất lợi thế lớn.',
+  miss: 'Bỏ lỡ cơ hội trừng phạt sai lầm của đối thủ.',
+  blunder: 'Sai lầm nghiêm trọng, mất quân hoặc để đối thủ thắng nhanh.',
+};
+
+/**
+ * Display order for legends and move-count summaries. Positive/neutral
+ * categories come first, then the error categories from lightest to heaviest.
+ */
 export const CLASSIFICATION_ORDER: Classification[] = [
+  'brilliant',
+  'great',
   'best',
   'excellent',
   'good',
+  'book',
+  'forced',
   'inaccuracy',
   'mistake',
+  'miss',
   'blunder',
 ];
 
-/** Chess.com-style glyphs shown next to each reviewed move. */
-export const CLASSIFICATION_MARKS: Record<Classification, string> = {
-  best: '★',
-  excellent: '!!',
-  good: '✓',
-  inaccuracy: '?!',
-  mistake: '!',
-  blunder: '!!',
-};
+export const CLASSIFICATION_GROUPS: Array<{
+  id: 'good' | 'neutral' | 'error';
+  label: string;
+  items: Classification[];
+}> = [
+  {
+    id: 'good',
+    label: 'Tích cực',
+    items: ['brilliant', 'great', 'best', 'excellent', 'good'],
+  },
+  {
+    id: 'neutral',
+    label: 'Trung tính',
+    items: ['book', 'forced'],
+  },
+  {
+    id: 'error',
+    label: 'Cần cải thiện',
+    items: ['inaccuracy', 'mistake', 'miss', 'blunder'],
+  },
+];
+
+export const MISTAKE_CLASSIFICATIONS: Classification[] = [
+  'inaccuracy',
+  'mistake',
+  'miss',
+  'blunder',
+];
 
 export function formatEval(score: EngineScore | null | undefined): string {
   if (!score) return '0.0';
@@ -41,7 +88,7 @@ export function formatEval(score: EngineScore | null | undefined): string {
   return `${pawns > 0 ? '+' : '-'}${text}`;
 }
 
-/** Expected score for White in [0, 100]; used by the evaluation bar. */
+/** Expected score for White in [0, 100]; used by the evaluation bar and chart. */
 export function whiteWinPercent(score: EngineScore | null | undefined): number {
   if (!score) return 50;
   if (score.type === 'mate') {
@@ -82,4 +129,12 @@ export function displayPlayer(name: string | undefined, fallback: string): strin
 export function formatPercent(value: number | null | undefined): string {
   if (value === null || value === undefined) return '—';
   return `${Math.round(value)}%`;
+}
+
+/** Format Expected Points loss (0..1) as a percentage with one decimal. */
+export function formatEpLoss(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+  const percent = value * 100;
+  if (percent > 0 && percent < 0.1) return '<0,1%';
+  return `${percent.toFixed(1).replace('.', ',')}%`;
 }

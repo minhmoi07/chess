@@ -7,28 +7,45 @@ import {
   KeyRound,
   Link as LinkIcon,
   LoaderCircle,
+  MoveUpRight,
+  Play,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import { Modal } from './Modal';
 import { resolveChatEndpoint, validateEndpointInput } from '../lib/coach';
 import { fetchAvailableModels } from '../lib/llm';
-import type { LlmSettings } from '../lib/types';
+import type { BoardPreferences, LlmSettings } from '../lib/types';
 
 interface SettingsModalProps {
   settings: LlmSettings;
   engineName?: string;
+  boardPreferences: BoardPreferences;
+  onBoardPreferencesChange: (preferences: BoardPreferences) => void;
   onSave: (settings: LlmSettings) => void;
   onClear: () => void;
   onClose: () => void;
 }
 
-export function SettingsModal({ settings, engineName, onSave, onClear, onClose }: SettingsModalProps) {
+export function SettingsModal({
+  settings,
+  engineName,
+  boardPreferences,
+  onBoardPreferencesChange,
+  onSave,
+  onClear,
+  onClose,
+}: SettingsModalProps) {
   const [endpoint, setEndpoint] = useState(settings.endpoint);
   const [model, setModel] = useState(settings.model);
   const [apiKey, setApiKey] = useState(settings.apiKey);
+  const [showArrow, setShowArrow] = useState(boardPreferences.showArrow);
+  const [animatePieces, setAnimatePieces] = useState(boardPreferences.animatePieces);
+  const [animationMs, setAnimationMs] = useState(boardPreferences.animationMs);
+  const [replaySpeed, setReplaySpeed] = useState(boardPreferences.replaySpeed);
   const [showKey, setShowKey] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [models, setModels] = useState<string[]>([]);
@@ -65,17 +82,29 @@ export function SettingsModal({ settings, engineName, onSave, onClear, onClose }
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    const endpointError = validateEndpointInput(endpoint);
+    const trimmedEndpoint = endpoint.trim();
+    const trimmedModel = model.trim();
+
+    // Board preferences are independent from the optional AI configuration:
+    // a user who never configured an LLM can still save arrow / motion settings.
+    if (!trimmedEndpoint && !trimmedModel) {
+      onBoardPreferencesChange({ showArrow, animatePieces, animationMs, replaySpeed });
+      onClose();
+      return;
+    }
+
+    const endpointError = validateEndpointInput(trimmedEndpoint);
     if (endpointError) {
       setError(endpointError);
       return;
     }
-    if (!model.trim()) {
+    if (!trimmedModel) {
       setError('Hãy nhập Model ID.');
       return;
     }
     setError(null);
-    onSave({ endpoint: endpoint.trim(), model: model.trim(), apiKey: apiKey.trim() });
+    onBoardPreferencesChange({ showArrow, animatePieces, animationMs, replaySpeed });
+    onSave({ endpoint: trimmedEndpoint, model: trimmedModel, apiKey: apiKey.trim() });
   }
 
   function handleClear() {
@@ -90,8 +119,8 @@ export function SettingsModal({ settings, engineName, onSave, onClear, onClose }
 
   return (
     <Modal
-      eyebrow="AI huấn luyện viên"
-      title="Kết nối LLM"
+      eyebrow="Cài đặt"
+      title="AI & bàn cờ"
       icon={<Sparkles size={21} strokeWidth={2.2} />}
       onClose={onClose}
       footer={
@@ -117,6 +146,9 @@ export function SettingsModal({ settings, engineName, onSave, onClear, onClose }
       }
     >
       <form id="llm-settings-form" className="settings-form" onSubmit={handleSubmit} noValidate>
+        <p className="settings-ai-note">
+          Phần AI là tùy chọn — bỏ trống vẫn lưu được tùy chọn bàn cờ bên dưới.
+        </p>
         <div className="field">
           <label htmlFor="llm-endpoint" className="field-label">
             <LinkIcon size={15} strokeWidth={2.3} />
@@ -220,6 +252,86 @@ export function SettingsModal({ settings, engineName, onSave, onClear, onClose }
             {error}
           </p>
         )}
+
+        <div className="form-section board-prefs-section">
+          <p className="section-title">
+            <SlidersHorizontal size={15} strokeWidth={2.3} />
+            Bàn cờ & hiệu ứng
+          </p>
+
+          <label className="toggle-row">
+            <span className="toggle-copy">
+              <span className="toggle-title">
+                <MoveUpRight size={15} strokeWidth={2.4} />
+                Mũi tên gợi ý của Stockfish
+              </span>
+              <span className="toggle-hint">Hiện mũi tên xanh cho nước tốt nhất khi phân tích.</span>
+            </span>
+            <input
+              type="checkbox"
+              className="toggle-input"
+              checked={showArrow}
+              onChange={(event) => setShowArrow(event.target.checked)}
+            />
+            <span className="toggle-track" aria-hidden="true" />
+          </label>
+
+          <label className="toggle-row">
+            <span className="toggle-copy">
+              <span className="toggle-title">
+                <Sparkles size={15} strokeWidth={2.4} />
+                Hiệu ứng di chuyển quân
+              </span>
+              <span className="toggle-hint">
+                Trượt quân mượt khi đi tới, quay lại lịch sử hoặc phát lại. Tự tắt nếu hệ điều hành
+                bật giảm chuyển động.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              className="toggle-input"
+              checked={animatePieces}
+              onChange={(event) => setAnimatePieces(event.target.checked)}
+            />
+            <span className="toggle-track" aria-hidden="true" />
+          </label>
+
+          <div className="range-row">
+            <label htmlFor="animation-ms" className="range-label">
+              Thời gian trượt quân
+              <span>{animationMs} ms</span>
+            </label>
+            <input
+              id="animation-ms"
+              type="range"
+              min={180}
+              max={220}
+              step={10}
+              value={animationMs}
+              disabled={!animatePieces}
+              onChange={(event) => setAnimationMs(Number(event.target.value))}
+            />
+          </div>
+
+          <div className="select-row">
+            <label htmlFor="replay-speed" className="range-label">
+              <span className="toggle-title">
+                <Play size={14} strokeWidth={2.4} />
+                Tốc độ phát lại tự động
+              </span>
+            </label>
+            <select
+              id="replay-speed"
+              value={replaySpeed}
+              onChange={(event) => setReplaySpeed(Number(event.target.value))}
+            >
+              <option value={0.5}>0.5× — chậm</option>
+              <option value={1}>1× — vừa</option>
+              <option value={1.5}>1.5× — nhanh</option>
+              <option value={2}>2× — rất nhanh</option>
+            </select>
+          </div>
+        </div>
 
         <div className="privacy-note">
           <ShieldCheck size={19} strokeWidth={2.2} />

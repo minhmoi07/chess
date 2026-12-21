@@ -1,6 +1,20 @@
-import { ArrowRight, GitBranch, KeyRound, Lightbulb, LoaderCircle, MousePointerClick, RefreshCw, Sparkles } from 'lucide-react';
+import {
+  ArrowRight,
+  GitBranch,
+  KeyRound,
+  Lightbulb,
+  LoaderCircle,
+  MousePointerClick,
+  RefreshCw,
+  Sparkles,
+} from 'lucide-react';
 import { ClassBadge } from './ClassBadge';
-import { formatEval, formatMoveWithNumber } from '../lib/format';
+import {
+  CLASSIFICATION_DESCRIPTIONS,
+  formatEpLoss,
+  formatEval,
+  formatMoveWithNumber,
+} from '../lib/format';
 import type { EngineLine, ReviewedMove } from '../lib/types';
 
 export interface ExplanationState {
@@ -18,6 +32,11 @@ interface MoveCoachCardProps {
   onOpenSettings: () => void;
 }
 
+function materialText(value: number): string {
+  const rounded = Math.round(value * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace('.', ',');
+}
+
 export function MoveCoachCard({
   move,
   explanation,
@@ -26,7 +45,8 @@ export function MoveCoachCard({
   onOpenSettings,
 }: MoveCoachCardProps) {
   const principal = move.topLinesBefore[0];
-  const pvSan = (principal?.pvSan ?? [move.bestSan ?? move.san]).slice(0, 6).join(' ');
+  const pvSan = (principal?.pvSan ?? [move.bestSan ?? move.san]).slice(0, 7).join(' ');
+  const alternativePv = !move.isBest && move.bestReply?.pvSan?.length ? move.bestReply : null;
 
   return (
     <div className="panel coach-card">
@@ -38,11 +58,31 @@ export function MoveCoachCard({
         <ClassBadge classification={move.classification} />
       </div>
 
+      <p className="coach-verdict-note">{CLASSIFICATION_DESCRIPTIONS[move.classification]}</p>
+
       <div className="coach-evals" title="Đánh giá Stockfish trước và sau nước đi (góc nhìn Trắng)">
         <span className="eval-chip">{formatEval(move.evalWhiteBefore)}</span>
         <ArrowRight size={14} strokeWidth={2.3} aria-hidden="true" />
         <span className="eval-chip is-after">{formatEval(move.evalWhiteAfter)}</span>
-        <span className="coach-accuracy">Chính xác {Math.round(move.accuracy)}%</span>
+        <span className="coach-accuracy">Chính xác {move.accuracy.toFixed(1)}%</span>
+      </div>
+
+      <div className="coach-metrics">
+        <span
+          className={`metric-chip ${move.epLoss > 0.05 ? 'is-loss' : ''}`}
+          title="Mất lợi thế theo mô hình điểm kỳ vọng (góc nhìn người đi)"
+        >
+          Mất lợi thế {formatEpLoss(move.epLoss)}
+        </span>
+        {move.isBook && <span className="metric-chip is-neutral">Lý thuyết khai cuộc</span>}
+        {move.legalMoveCount <= 1 && <span className="metric-chip is-neutral">Bắt buộc</span>}
+        {move.isSacrifice && <span className="metric-chip is-accent">Có hy sinh quân</span>}
+        {move.isRecapture && <span className="metric-chip is-neutral">Đánh trả lại</span>}
+        {move.materialLost > 0 && (
+          <span className="metric-chip is-loss" title="Thiệt hại quân so với phương án tốt nhất">
+            Thiệt {materialText(move.materialLost)} điểm quân
+          </span>
+        )}
       </div>
 
       <div className="engine-box">
@@ -54,6 +94,12 @@ export function MoveCoachCard({
           {!move.isBest && move.bestSan && <span className="engine-best">{move.bestSan}</span>}
         </div>
         <p className="pv-text">{pvSan}</p>
+        {alternativePv && (
+          <p className="engine-reply">
+            Đối thủ đáp tốt nhất: <strong>{alternativePv.san ?? alternativePv.uci ?? '—'}</strong>
+            {alternativePv.pvSan.length > 1 ? ` · ${alternativePv.pvSan.slice(1, 5).join(' ')}` : ''}
+          </p>
+        )}
       </div>
 
       <div className="ai-box">

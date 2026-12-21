@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Chess } from 'chess.js';
 import {
   ReviewInputError,
+  START_FEN,
   buildMoveReview,
   parsePgn,
   pvToSan,
@@ -9,7 +10,14 @@ import {
   summarizeReview,
   uciToSan,
 } from '../server/review/review.js';
-import { START_FEN } from '../server/review/review.js';
+import {
+  ACCURACY_FORMULA_NOTE,
+  CLASSIFICATIONS,
+  computeGameAccuracy,
+} from '../server/review/classify.js';
+
+const cp = (value) => ({ type: 'cp', value });
+const mate = (value) => ({ type: 'mate', value });
 
 describe('parsePgn', () => {
   it('parses headers, moves and mate result without a Result header', () => {
@@ -75,72 +83,85 @@ describe('pvToSan and uciToSan', () => {
     expect(uciToSan(START_FEN, 'g1f3')).toBe('Nf3');
     expect(uciToSan(START_FEN, 'e2e5')).toBeNull();
   });
+
+  it('converts castling, en passant and promotion', () => {
+    const castleFen = 'r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1';
+    expect(pvToSan(castleFen, ['e1g1', 'e8c8'])).toEqual(['O-O', 'O-O-O']);
+    const epFen = '8/8/8/3pP3/8/8/8/4K2k w - d6 0 1';
+    expect(pvToSan(epFen, ['e5d6'])).toEqual(['exd6']);
+    const promoFen = '8/P7/8/8/8/8/8/4K2k w - - 0 1';
+    expect(pvToSan(promoFen, ['a7a8q'])).toEqual(['a8=Q+']);
+    expect(pvToSan(promoFen, ['a7a8n'])).toEqual(['a8=N']);
+  });
 });
 
 describe('buildMoveReview', () => {
-  const line = (score, pvUci, pvSan) => ({
-    multipv: 1,
+  const line = (score, pvUci, pvSan, multipv = 1) => ({
+    multipv,
     depth: 10,
     score,
     pvUci,
     pvSan,
   });
 
-  it('computes white best move and keeps White perspective', () => {
+  it('computes white best move, keeps White perspective and labels book moves', () => {
     const [move] = parsePgn('1. e4 e5').moves;
     const before = {
       terminal: null,
       winner: null,
-      lines: [line({ type: 'cp', value: 35 }, ['e2e4', 'e7e5'], ['e4', 'e5'])],
+      lines: [line(cp(35), ['e2e4', 'e7e5'], ['e4', 'e5'])],
     };
     const after = {
       terminal: null,
       winner: null,
-      lines: [line({ type: 'cp', value: -25 }, ['g1f3', 'b8c6'], ['Nf3', 'Nc6'])],
+      lines: [line(cp(-25), ['g1f3', 'b8c6'], ['Nf3', 'Nc6'])],
     };
     const reviewed = buildMoveReview(move, before, after);
-    expect(reviewed.classification).toBe('best');
+    expect(reviewed.classification).toBe('book');
     expect(reviewed.isBest).toBe(true);
+    expect(reviewed.isBook).toBe(true);
     expect(reviewed.bestSan).toBe('e4');
-    expect(reviewed.evalBefore).toEqual({ type: 'cp', value: 35 });
+    expect(reviewed.evalBefore).toEqual(cp(35));
     // After e4 it is Black to move with +25 for Black in UCI terms → -25 for White.
-    expect(reviewed.evalAfter).toEqual({ type: 'cp', value: 25 });
-    expect(reviewed.evalWhiteBefore).toEqual({ type: 'cp', value: 35 });
-    expect(reviewed.evalWhiteAfter).toEqual({ type: 'cp', value: 25 });
+    expect(reviewed.evalAfter).toEqual(cp(25));
+    expect(reviewed.evalWhiteBefore).toEqual(cp(35));
+    expect(reviewed.evalWhiteAfter).toEqual(cp(25));
     expect(reviewed.bestReply).toMatchObject({
       uci: 'g1f3',
       san: 'Nf3',
-      score: { type: 'cp', value: -25 },
-      evalForMover: { type: 'cp', value: 25 },
+      score: cp(-25),
+      evalForMover: cp(25),
     });
     expect(reviewed.topLinesBefore[0].pvSan).toEqual(['e4', 'e5']);
-    expect(reviewed.winDrop).toBeLessThan(2);
+    expect(reviewed.winDrop).toBe(0);
+    expect(reviewed.accuracy).toBe(100);
+    expect(reviewed.epLoss).toBe(0);
   });
 
-  it('flips perspectives correctly for Black moves and detects blunders', () => {
-    const moves = parsePgn('1. e4 e5 2. Nf3 Nc6').moves;
-    const blackMove = moves[1]; // ...e5
+  it('flips perspectives correctly for Black moves and detects a mating blunder', () => {
+    const moves = parsePgn('1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6').moves;
+    const blackMove = moves[5]; // 3...Nf6?? allows Qxf7#
     const before = {
       terminal: null,
       winner: null,
-      lines: [line({ type: 'cp', value: 50 }, ['e7e5', 'g1f3'], ['e5', 'Nf3'])],
+      lines: [line(cp(50), ['f8c5', 'g1f3'], ['Bc5', 'Nf3'])],
     };
     const after = {
       terminal: null,
       winner: null,
-      lines: [line({ type: 'cp', value: 300 }, ['g1f3', 'b8c6'], ['Nf3', 'Nc6'])],
+      lines: [line(mate(1), ['h5f7'], ['Qxf7#'])],
     };
-    // Pretend Black played something else: make the played uci not match the best move.
-    const blunderMove = { ...blackMove, uci: 'd7d5', san: 'd5' };
-    const reviewed = buildMoveReview(blunderMove, before, after);
+    const reviewed = buildMoveReview(blackMove, before, after);
     expect(reviewed.isBest).toBe(false);
-    expect(reviewed.evalWhiteBefore).toEqual({ type: 'cp', value: -50 });
-    // Black's eval after the move = -(White's +300) = -300 → White is +300.
-    expect(reviewed.evalAfter).toEqual({ type: 'cp', value: -300 });
-    expect(reviewed.evalWhiteAfter).toEqual({ type: 'cp', value: 300 });
+    expect(reviewed.evalWhiteBefore).toEqual(cp(-50));
+    // Black to move before; after Nf6 White has mate in 1, so from Black's
+    // perspective the score is mate -1 and White's perspective is mate +1.
+    expect(reviewed.evalAfter).toEqual(mate(-1));
+    expect(reviewed.evalWhiteAfter).toEqual(mate(1));
     expect(reviewed.classification).toBe('blunder');
-    expect(reviewed.bestSan).toBe('e5');
-    expect(reviewed.bestReply.evalForMover).toEqual({ type: 'cp', value: -300 });
+    expect(reviewed.bestSan).toBe('Bc5');
+    expect(reviewed.bestReply.evalForMover).toEqual(mate(-1));
+    expect(reviewed.bestReply.san).toBe('Qxf7#');
   });
 
   it('handles a checkmating move as terminal', () => {
@@ -149,13 +170,13 @@ describe('buildMoveReview', () => {
     const before = {
       terminal: null,
       winner: null,
-      lines: [line({ type: 'mate', value: 1 }, ['d8h4'], ['Qh4#'])],
+      lines: [line(mate(1), ['d8h4'], ['Qh4#'])],
     };
     const after = { terminal: 'checkmate', winner: 'b', lines: [] };
     const reviewed = buildMoveReview(move, before, after);
     expect(reviewed.classification).toBe('best');
-    expect(reviewed.evalAfter).toEqual({ type: 'mate', value: 1 });
-    expect(reviewed.evalWhiteAfter).toEqual({ type: 'mate', value: -1 });
+    expect(reviewed.evalAfter).toEqual(mate(1));
+    expect(reviewed.evalWhiteAfter).toEqual(mate(-1));
     expect(reviewed.terminalAfter).toBe('checkmate');
     expect(reviewed.winnerAfter).toBe('b');
     expect(reviewed.bestReply).toBeNull();
@@ -167,10 +188,10 @@ describe('buildMoveReview', () => {
     const before = {
       terminal: null,
       winner: null,
-      lines: [line({ type: 'cp', value: 20 }, ['e2e4'], ['e4'])],
+      lines: [line(cp(20), ['e2e4'], ['e4'])],
     };
     const reviewed = buildMoveReview(move, before, { terminal: 'draw', winner: null, lines: [] });
-    expect(reviewed.evalAfter).toEqual({ type: 'cp', value: 0 });
+    expect(reviewed.evalAfter).toEqual(cp(0));
     expect(reviewed.terminalAfter).toBe('draw');
   });
 
@@ -180,49 +201,120 @@ describe('buildMoveReview', () => {
       buildMoveReview(move, { terminal: null, lines: [] }, { terminal: 'draw', lines: [] }),
     ).toThrow();
   });
+
+  it('marks only legal moves as Forced through the legal move count', () => {
+    const moves = parsePgn('1. e4 e5 2. Nf3 Nc6 3. Bc4 Nh6 4. d3').moves;
+    const move = moves[6]; // 4.d3, not a book position
+    const before = {
+      terminal: null,
+      winner: null,
+      lines: [line(cp(80), ['d2d4', 'd7d6'], ['d4', 'd6'])],
+    };
+    const after = {
+      terminal: null,
+      winner: null,
+      lines: [line(cp(-80), ['d7d6'], ['d6'])],
+    };
+    const forced = buildMoveReview(move, before, after, { legalMoveCount: 1 });
+    expect(forced.classification).toBe('forced');
+    const normal = buildMoveReview(move, before, after);
+    expect(normal.classification).toBe('excellent');
+  });
+
+  it('detects a Miss after an opponent error and a Brilliant only with context', () => {
+    const moves = parsePgn('1. e4 e5 2. Nf3 Nc6 3. Bc4 Nh6 4. d3').moves;
+    const move = moves[6]; // 4.d3
+    const before = {
+      terminal: null,
+      winner: null,
+      lines: [
+        line(cp(400), ['d2d4', 'd7d6'], ['d4', 'd6']),
+        line(cp(150), ['c2c3', 'd7d6'], ['c3', 'd6'], 2),
+      ],
+    };
+    const after = {
+      terminal: null,
+      winner: null,
+      lines: [line(cp(-30), ['d7d6'], ['d6'])],
+    };
+    const miss = buildMoveReview(move, before, after, { previousOpponentEpLoss: 0.2 });
+    expect(miss.classification).toBe('miss');
+    const noContext = buildMoveReview(move, before, after);
+    expect(noContext.classification).toBe('mistake');
+  });
 });
 
 describe('summarizeReview', () => {
-  const move = (ply, color, classification, winDrop, accuracy) => ({
+  const makeMove = (ply, color, classification, accuracy, before, after) => ({
     ply,
     color,
     classification,
-    winDrop,
+    winDrop: 0,
     accuracy,
+    evalWhiteBefore: before,
+    evalWhiteAfter: after,
   });
 
-  it('counts classifications, averages accuracy and picks the worst moment', () => {
-    const summary = summarizeReview(
-      [
-        move(1, 'w', 'best', 0, 100),
-        move(2, 'b', 'inaccuracy', 6, 75),
-        move(3, 'w', 'mistake', 12, 60),
-        move(4, 'b', 'blunder', 28, 30),
-        move(5, 'w', 'good', 3, 88),
-      ],
-      '0-1',
-    );
-    expect(summary.accuracy).toEqual({ white: 83, black: 53 });
+  it('counts all 11 classifications and uses the shared accuracy algorithm', () => {
+    const moves = [
+      makeMove(1, 'w', 'best', 100, cp(0), cp(50)),
+      makeMove(2, 'b', 'inaccuracy', 75, cp(50), cp(100)),
+      makeMove(3, 'w', 'mistake', 60, cp(100), cp(150)),
+      makeMove(4, 'b', 'blunder', 30, cp(150), cp(0)),
+      makeMove(5, 'w', 'good', 88, cp(0), cp(-10)),
+    ];
+    const summary = summarizeReview(moves, '0-1');
+    const accuracy = computeGameAccuracy(moves);
+    expect(summary.accuracy).toEqual({ white: accuracy.white, black: accuracy.black });
+    expect(summary.accuracyBreakdown).toEqual(accuracy.breakdown);
+    expect(summary.accuracyNote).toBe(ACCURACY_FORMULA_NOTE);
     expect(summary.counts.white).toMatchObject({ best: 1, mistake: 1, good: 1, blunder: 0 });
     expect(summary.counts.black).toMatchObject({ inaccuracy: 1, blunder: 1, best: 0 });
+    for (const key of CLASSIFICATIONS) {
+      expect(summary.counts.white[key]).toEqual(expect.any(Number));
+      expect(summary.counts.black[key]).toEqual(expect.any(Number));
+    }
     expect(summary.keyMomentPly).toBe(4);
     expect(summary.result).toBe('0-1');
     expect(summary.totalPlies).toBe(5);
+    // Accuracy numbers are integers in [0, 100].
+    for (const side of ['white', 'black']) {
+      expect(Number.isInteger(summary.accuracy[side])).toBe(true);
+      expect(summary.accuracy[side]).toBeGreaterThanOrEqual(0);
+      expect(summary.accuracy[side]).toBeLessThanOrEqual(100);
+    }
   });
 
-  it('falls back to inaccuracies, then to the last move, and handles empty input', () => {
+  it('prefers Miss over Mistake for the key moment and falls back sensibly', () => {
+    const missSummary = summarizeReview([
+      makeMove(1, 'w', 'mistake', 60, cp(0), cp(0)),
+      makeMove(2, 'b', 'miss', 50, cp(0), cp(0)),
+    ]);
+    expect(missSummary.keyMomentPly).toBe(2);
+
     const inacc = summarizeReview([
-      move(1, 'w', 'best', 0, 100),
-      move(2, 'b', 'inaccuracy', 7, 70),
+      makeMove(1, 'w', 'best', 100, cp(0), cp(0)),
+      makeMove(2, 'b', 'inaccuracy', 70, cp(0), cp(0)),
     ]);
     expect(inacc.keyMomentPly).toBe(2);
 
-    const quiet = summarizeReview([move(1, 'w', 'best', 0, 100), move(2, 'b', 'excellent', 1, 95)]);
+    const quiet = summarizeReview([
+      makeMove(1, 'w', 'best', 100, cp(0), cp(0)),
+      makeMove(2, 'b', 'excellent', 95, cp(0), cp(0)),
+    ]);
     expect(quiet.keyMomentPly).toBe(2);
 
     const empty = summarizeReview([], '*');
     expect(empty.accuracy).toEqual({ white: null, black: null });
     expect(empty.keyMomentPly).toBeNull();
+    expect(empty.counts.white).toMatchObject({ brilliant: 0, great: 0, book: 0, forced: 0 });
+  });
+
+  it('yields null accuracy when evaluations are missing', () => {
+    const summary = summarizeReview([
+      { ply: 1, color: 'w', classification: 'best', winDrop: 0, accuracy: 100 },
+    ]);
+    expect(summary.accuracy).toEqual({ white: null, black: null });
   });
 });
 
@@ -231,13 +323,13 @@ describe('reviewGame with a fake engine pool', () => {
     const pgn = '1. f3 e5 2. g4 Qh4# 0-1';
     const responses = [
       // start position: White to move, best e4
-      { lines: [engineLine(1, { type: 'cp', value: 30 }, ['e2e4', 'e7e5'], ['e4', 'e5'])] },
+      { lines: [engineLine(1, cp(30), ['e2e4', 'e7e5'], ['e4', 'e5'])] },
       // after 1.f3: Black to move, +80 for Black
-      { lines: [engineLine(1, { type: 'cp', value: 80 }, ['e7e5', 'b1c3'], ['e5', 'Nc3'])] },
+      { lines: [engineLine(1, cp(80), ['e7e5', 'b1c3'], ['e5', 'Nc3'])] },
       // after 1...e5: White to move, -20 for White (Nf3 is illegal because the f3 pawn blocks it)
-      { lines: [engineLine(1, { type: 'cp', value: -20 }, ['b1c3', 'b8c6'], ['Nc3', 'Nc6'])] },
+      { lines: [engineLine(1, cp(-20), ['b1c3', 'b8c6'], ['Nc3', 'Nc6'])] },
       // after 2.g4: Black to move, mate in 1
-      { lines: [engineLine(1, { type: 'mate', value: 1 }, ['d8h4'], ['Qh4#'])] },
+      { lines: [engineLine(1, mate(1), ['d8h4'], ['Qh4#'])] },
     ];
     let call = 0;
     const submit = vi.fn(async () => ({ bestmove: null, depth: 8, lines: responses[call++].lines }));
@@ -272,7 +364,7 @@ describe('reviewGame with a fake engine pool', () => {
     expect(start.engine).toEqual({ name: 'Fakefish 1', depth: 8, multipv: 3 });
     expect(start.totalPlies).toBe(4);
     expect(start.game.moves.map((m) => m.san)).toEqual(['f3', 'e5', 'g4', 'Qh4#']);
-    expect(moves.map((m) => m.classification)).toEqual(['mistake', 'best', 'blunder', 'best']);
+    expect(moves.map((m) => m.classification)).toEqual(['mistake', 'book', 'blunder', 'best']);
     expect(moves[2].bestReply.san).toBe('Qh4#');
     expect(moves[3].terminalAfter).toBe('checkmate');
     expect(summary.keyMomentPly).toBe(3);
@@ -281,12 +373,43 @@ describe('reviewGame with a fake engine pool', () => {
     expect(submit.mock.calls[0][0]).toMatchObject({ fen: START_FEN, depth: 8, multipv: 3, priority: 1 });
   });
 
+  it('includes engine metadata when the pool exposes it', async () => {
+    const pgn = '1. e4 e5 0-1';
+    const responses = [
+      { lines: [engineLine(1, cp(20), ['e2e4'], ['e4'])] },
+      { lines: [engineLine(1, cp(-20), ['e7e5'], ['e5'])] },
+      { lines: [engineLine(1, cp(15), ['g1f3'], ['Nf3'])] },
+    ];
+    let call = 0;
+    const pool = {
+      submit: vi.fn(async () => ({ bestmove: null, depth: 8, lines: responses[call++].lines })),
+      stats: () => ({ name: 'Stockfish 19', author: 'the Stockfish developers', nnue: 'nn-test.nnue' }),
+    };
+    let start = null;
+    await reviewGame({
+      pgn,
+      depth: 8,
+      movetimeMs: 10,
+      pool,
+      onStart: (data) => {
+        start = data;
+      },
+    });
+    expect(start.engine).toEqual({
+      name: 'Stockfish 19',
+      depth: 8,
+      multipv: 3,
+      author: 'the Stockfish developers',
+      nnue: 'nn-test.nnue',
+    });
+  });
+
   it('stops early when the signal is aborted', async () => {
     const controller = new AbortController();
     const pool = {
       submit: vi.fn(async () => {
         controller.abort();
-        return { lines: [engineLine(1, { type: 'cp', value: 0 }, ['e2e4'], ['e4'])] };
+        return { lines: [engineLine(1, cp(0), ['e2e4'], ['e4'])] };
       }),
       stats: () => ({ name: 'Fakefish' }),
     };
@@ -303,6 +426,24 @@ describe('reviewGame with a fake engine pool', () => {
       }),
     ).rejects.toMatchObject({ name: 'AbortError' });
     expect(pool.submit).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates engine errors without emitting a partial summary', async () => {
+    const pool = {
+      submit: vi.fn(async () => ({ lines: [] })),
+      stats: () => ({ name: 'Fakefish', workers: 1 }),
+    };
+    const onSummary = vi.fn();
+    await expect(
+      reviewGame({
+        pgn: '1. e4 e5',
+        depth: 8,
+        movetimeMs: 10,
+        pool,
+        onSummary,
+      }),
+    ).rejects.toMatchObject({ code: 'ENGINE_EMPTY' });
+    expect(onSummary).not.toHaveBeenCalled();
   });
 });
 

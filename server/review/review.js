@@ -1,6 +1,15 @@
 import { Chess } from 'chess.js';
 import { EngineError, abortError } from '../engine/pool.js';
-import { classifyMove, emptyCounts, negateScore, summarizeAccuracy } from './classify.js';
+import { isBookPosition } from './book.js';
+import {
+  ACCURACY_FORMULA_NOTE,
+  CLASSIFICATION_CONFIG,
+  classifyMove,
+  computeGameAccuracy,
+  emptyCounts,
+  negateScore,
+} from './classify.js';
+import { analyzeMoveTactics, materialLostByMove } from './tactics.js';
 
 export const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const PV_LIMIT = 8;
@@ -21,6 +30,7 @@ const HEADER_KEYS = [
   'FEN',
 ];
 const VALID_RESULTS = new Set(['1-0', '0-1', '1/2-1/2', '*']);
+const KEY_MOMENT_PRIORITY = ['blunder', 'miss', 'mistake', 'inaccuracy'];
 
 export class ReviewInputError extends Error {
   constructor(message, code = 'INVALID_PGN') {
@@ -43,6 +53,30 @@ function cleanHeaders(raw = {}) {
     }
   }
   return headers;
+}
+
+function cloneScore(score) {
+  return { type: score.type, value: score.value };
+}
+
+function countLegalMoves(fen) {
+  try {
+    return new Chess(fen).moves().length;
+  } catch {
+    return 2;
+  }
+}
+
+function wasInCheck(fen) {
+  try {
+    return new Chess(fen).inCheck();
+  } catch {
+    return false;
+  }
+}
+
+function isRecaptureMove(previousMove, move) {
+  return Boolean(previousMove && move.captured && previousMove.to === move.to);
 }
 
 /**
@@ -181,6 +215,7 @@ function publicEngineLine(line) {
 }
 
 async function analyzePosition(position, { pool, depth, movetimeMs, signal }) {
+  throwIfAborted(signal);
   if (position.terminal) {
     return { fen: position.fen, terminal: position.terminal, winner: position.winner, lines: [] };
   }
@@ -203,7 +238,8 @@ async function analyzePosition(position, { pool, depth, movetimeMs, signal }) {
       pvUci: line.pvUci.slice(0, PV_LIMIT),
       pvSan: pvToSan(position.fen, line.pvUci, PV_LIMIT),
     }))
-    .filter((line) => line.pvSan.length > 0);
+    .filter((line) => line.pvSan.length > 0 && line.pvUci.length > 0)
+    .sort((a, b) => a.multipv - b.multipv);
 
   if (lines.length === 0) {
     throw new EngineError('Stockfish không trả về biến hợp lệ cho thế cờ này.', 'ENGINE_EMPTY');
@@ -212,12 +248,15 @@ async function analyzePosition(position, { pool, depth, movetimeMs, signal }) {
 }
 
 /**
- * Combine Stockfish's analysis of the position before and after a move.
+ * Combine Stockfish's analysis of the position before and after a move with
+ * static board facts (book, forced moves, sacrifices, material loss).
  * Every evaluation here is either raw Stockfish or a sign flip of it.
  */
-export function buildMoveReview(move, before, after) {
-  const bestLine = before.lines[0];
-  if (!bestLine) throw new EngineError('Thiếu dữ liệu Stockfish cho thế cờ trước nước đi.', 'ENGINE_EMPTY');
+export function buildMoveReview(move, before, after, context = {}) {
+  const bestLine = before?.lines?.[0];
+  if (!bestLine) {
+    throw new EngineError('Thiếu dữ liệu Stockfish cho thế cờ trước nước đi.', 'ENGINE_EMPTY');
+  }
 
   const bestUci = bestLine.pvUci[0] || null;
   const bestSan = bestLine.pvSan[0] || (bestUci ? uciToSan(move.beforeFen, bestUci) : null) || bestUci;
@@ -225,7 +264,7 @@ export function buildMoveReview(move, before, after) {
 
   // Before the move the side to move is the mover, so Stockfish's score is
   // already from the mover's perspective.
-  const evalBefore = { type: bestLine.score.type, value: bestLine.score.value };
+  const evalBefore = cloneScore(bestLine.score);
 
   // After the move it is the opponent's turn. Flip the score so both
   // evaluations describe the same player's chances.
@@ -235,23 +274,78 @@ export function buildMoveReview(move, before, after) {
   } else if (after.terminal === 'draw') {
     evalAfter = { type: 'cp', value: 0 };
   } else {
-    const topAfter = after.lines[0];
-    if (!topAfter) throw new EngineError('Thiếu dữ liệu Stockfish cho thế cờ sau nước đi.', 'ENGINE_EMPTY');
+    const topAfter = after.lines?.[0];
+    if (!topAfter) {
+      throw new EngineError('Thiếu dữ liệu Stockfish cho thế cờ sau nước đi.', 'ENGINE_EMPTY');
+    }
     evalAfter = negateScore(topAfter.score);
   }
 
   const evalWhiteBefore = move.color === 'w' ? evalBefore : negateScore(evalBefore);
   const evalWhiteAfter = move.color === 'w' ? evalAfter : negateScore(evalAfter);
 
-  const verdict = classifyMove({ evalBefore, evalAfter, isBest });
-  const topAfter = after.lines[0];
+  const topAfter = after.lines?.[0] ?? null;
+  const isCheckmate = after.terminal === 'checkmate' || move.terminalAfter === 'checkmate';
+  const legalMoveCount = context.legalMoveCount ?? countLegalMoves(move.beforeFen);
+  const isBook = context.isBook ?? isBookPosition(move.afterFen, { ply: move.ply });
+  const previousMove = context.previousMove ?? null;
+  const isRecapture = context.isRecapture ?? isRecaptureMove(previousMove, move);
+  const previousOpponentEpLoss = context.previousOpponentEpLoss ?? null;
+  const secondBestEval = before.lines[1] ? cloneScore(before.lines[1].score) : null;
+
+  const tactics =
+    isBest && !isCheckmate && legalMoveCount > 1 && !isBook
+      ? analyzeMoveTactics(move.beforeFen, move.uci)
+      : null;
+
+  let materialLost = context.materialLost ?? 0;
+  const classificationInput = {
+    evalBefore,
+    evalAfter,
+    isBest,
+    legalMoveCount,
+    isBook,
+    isCheckmate,
+    wasInCheck: context.wasInCheck ?? wasInCheck(move.beforeFen),
+    promotion: move.promotion ?? null,
+    ply: move.ply,
+    previousOpponentEpLoss,
+    secondBestEval,
+    tactics,
+    isRecapture,
+    allowsMate: context.allowsMate ?? false,
+  };
+  let verdict = classifyMove({ ...classificationInput, materialLost });
+
+  // Material loss only matters for the Blunder gate (EP loss > 20%); avoid
+  // replaying PVs for every ordinary inaccuracy/mistake.
+  if (
+    context.materialLost === undefined &&
+    !isBest &&
+    !isCheckmate &&
+    verdict.classification !== 'blunder' &&
+    verdict.epLoss > CLASSIFICATION_CONFIG.bands.mistakeMaxEpLoss
+  ) {
+    const previousFen = context.previousFen ?? previousMove?.beforeFen ?? null;
+    materialLost = materialLostByMove({
+      fenBefore: move.beforeFen,
+      uci: move.uci,
+      pvAfter: topAfter?.pvUci ?? [],
+      bestPv: bestLine.pvUci ?? [],
+      fenPrevious: previousFen,
+    });
+    if (materialLost > 0) {
+      verdict = classifyMove({ ...classificationInput, materialLost });
+    }
+  }
+
   const bestReply =
     !after.terminal && topAfter
       ? {
           uci: topAfter.pvUci[0] || null,
           san: topAfter.pvSan[0] || null,
           pvSan: topAfter.pvSan,
-          score: { type: topAfter.score.type, value: topAfter.score.value },
+          score: cloneScore(topAfter.score),
           evalForMover: negateScore(topAfter.score),
         }
       : null;
@@ -261,7 +355,12 @@ export function buildMoveReview(move, before, after) {
     classification: verdict.classification,
     accuracy: verdict.accuracy,
     winDrop: verdict.winDrop,
+    epLoss: verdict.epLoss,
     cpLoss: verdict.cpLoss,
+    winBefore: verdict.winBefore,
+    winAfter: verdict.winAfter,
+    epBefore: verdict.epBefore,
+    epAfter: verdict.epAfter,
     isBest,
     bestUci,
     bestSan,
@@ -272,51 +371,56 @@ export function buildMoveReview(move, before, after) {
     terminalAfter: after.terminal,
     winnerAfter: after.winner,
     topLinesBefore: before.lines.map(publicEngineLine),
-    topLinesAfter: after.lines.map(publicEngineLine),
+    topLinesAfter: (after.lines ?? []).map(publicEngineLine),
     bestReply,
+    isBook: Boolean(isBook),
+    legalMoveCount,
+    isRecapture: Boolean(isRecapture),
+    materialLost: Math.round((Number(materialLost) || 0) * 100) / 100,
+    isSacrifice: Boolean(tactics?.isSacrifice),
   };
 }
 
+function pickKeyMoment(reviewedMoves) {
+  for (const classification of KEY_MOMENT_PRIORITY) {
+    const candidates = reviewedMoves.filter((move) => move.classification === classification);
+    if (candidates.length > 0) {
+      return candidates.reduce((worst, move) => (move.winDrop > worst.winDrop ? move : worst)).ply;
+    }
+  }
+  const dropped = reviewedMoves.filter((move) => (move.winDrop ?? 0) > 0.5);
+  if (dropped.length > 0) {
+    return dropped.reduce((worst, move) => (move.winDrop > worst.winDrop ? move : worst)).ply;
+  }
+  return reviewedMoves.length > 0 ? reviewedMoves[reviewedMoves.length - 1].ply : null;
+}
+
 /**
- * @param {Array} reviewedMoves
- * @param {string} result
+ * Build the game summary: per-side Lichess-style accuracy (volatility-weighted
+ * mean combined with a harmonic mean), the complete classification counts for
+ * both sides, and the most instructive error moment.
  */
 export function summarizeReview(reviewedMoves, result = '*') {
   const counts = { white: emptyCounts(), black: emptyCounts() };
-  const accuracies = { white: [], black: [] };
 
   for (const move of reviewedMoves) {
     const side = move.color === 'w' ? 'white' : 'black';
     if (counts[side][move.classification] !== undefined) {
       counts[side][move.classification] += 1;
     }
-    accuracies[side].push(move.accuracy);
   }
 
-  let candidates = reviewedMoves.filter(
-    (move) => move.classification === 'blunder' || move.classification === 'mistake',
-  );
-  if (candidates.length === 0) {
-    candidates = reviewedMoves.filter((move) => move.classification === 'inaccuracy');
-  }
-  if (candidates.length === 0) {
-    candidates = reviewedMoves.filter((move) => move.classification !== 'best' && move.winDrop > 0.5);
-  }
-
-  let keyMomentPly = null;
-  if (candidates.length > 0) {
-    keyMomentPly = candidates.reduce((worst, move) => (move.winDrop > worst.winDrop ? move : worst)).ply;
-  } else if (reviewedMoves.length > 0) {
-    keyMomentPly = reviewedMoves[reviewedMoves.length - 1].ply;
-  }
+  const accuracy = computeGameAccuracy(reviewedMoves);
 
   return {
     accuracy: {
-      white: summarizeAccuracy(accuracies.white),
-      black: summarizeAccuracy(accuracies.black),
+      white: accuracy.white,
+      black: accuracy.black,
     },
+    accuracyBreakdown: accuracy.breakdown,
+    accuracyNote: ACCURACY_FORMULA_NOTE,
     counts,
-    keyMomentPly,
+    keyMomentPly: pickKeyMoment(reviewedMoves),
     result,
     totalPlies: reviewedMoves.length,
   };
@@ -337,8 +441,10 @@ function publicGameMove(move) {
 }
 
 /**
- * Full game review. Calls onStart once, onMove for each classified half-move,
- * and onSummary at the end.
+ * Full game review. Calls onStart once, onMove for each classified half-move
+ * in order, and onSummary at the end. Positions are analysed with a bounded
+ * pipeline (up to two concurrent engine requests), while moves are still
+ * emitted and classified strictly in game order.
  */
 export async function reviewGame({
   pgn,
@@ -354,44 +460,105 @@ export async function reviewGame({
 }) {
   throwIfAborted(signal);
   const parsed = parsePgn(pgn, { maxPgnChars, maxPlies });
-  const engineName = pool.stats().name;
+  const stats = pool.stats() || {};
+  const engineName = stats.name || 'Stockfish';
 
-  onStart?.({
-    game: {
-      headers: parsed.headers,
-      result: parsed.result,
-      startFen: parsed.startFen,
-      finalFen: parsed.finalFen,
-      moves: parsed.moves.map(publicGameMove),
-    },
-    engine: { name: engineName, depth, multipv: 3 },
-    totalPlies: parsed.moves.length,
-  });
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener('abort', onParentAbort, { once: true });
 
-  const positions = [
-    { fen: parsed.startFen, terminal: null, winner: null },
-    ...parsed.moves.map((move) => ({
-      fen: move.afterFen,
-      terminal: move.terminalAfter,
-      winner: move.winnerAfter,
-    })),
-  ];
+  try {
+    throwIfAborted(controller.signal);
 
-  let before = await analyzePosition(positions[0], { pool, depth, movetimeMs, signal });
-  const reviewedMoves = [];
+    const engine = { name: engineName, depth, multipv: 3 };
+    if (stats.author) engine.author = stats.author;
+    if (stats.nnue) engine.nnue = stats.nnue;
 
-  for (let index = 0; index < parsed.moves.length; index += 1) {
-    throwIfAborted(signal);
-    const after = await analyzePosition(positions[index + 1], { pool, depth, movetimeMs, signal });
-    throwIfAborted(signal);
+    onStart?.({
+      game: {
+        headers: parsed.headers,
+        result: parsed.result,
+        startFen: parsed.startFen,
+        finalFen: parsed.finalFen,
+        moves: parsed.moves.map(publicGameMove),
+      },
+      engine,
+      totalPlies: parsed.moves.length,
+    });
 
-    const reviewedMove = buildMoveReview(parsed.moves[index], before, after);
-    reviewedMoves.push(reviewedMove);
-    onMove?.(reviewedMove);
-    before = after;
+    const positions = [
+      { fen: parsed.startFen, terminal: null, winner: null },
+      ...parsed.moves.map((move) => ({
+        fen: move.afterFen,
+        terminal: move.terminalAfter,
+        winner: move.winnerAfter,
+      })),
+    ];
+
+    const workerCount = Number(stats.workers);
+    const concurrency = Math.max(
+      1,
+      Math.min(2, Number.isFinite(workerCount) && workerCount > 0 ? workerCount : 2),
+    );
+
+    const evals = new Array(positions.length).fill(null);
+    const reviewedMoves = [];
+    let nextMoveIndex = 0;
+
+    for (let start = 0; start < positions.length; start += concurrency) {
+      throwIfAborted(controller.signal);
+      const end = Math.min(positions.length, start + concurrency);
+      const pending = [];
+      for (let index = start; index < end; index += 1) {
+        throwIfAborted(controller.signal);
+        const promise = analyzePosition(positions[index], {
+          pool,
+          depth,
+          movetimeMs,
+          signal: controller.signal,
+        });
+        // Attach a no-op catch so an abort/error mid-launch can never surface
+        // as an unhandled rejection; awaiting `pending` still receives errors.
+        promise.catch(() => {});
+        pending.push(promise);
+      }
+
+      const results = await Promise.all(pending);
+      throwIfAborted(controller.signal);
+      results.forEach((result, offset) => {
+        evals[start + offset] = result;
+      });
+
+      while (
+        nextMoveIndex < parsed.moves.length &&
+        evals[nextMoveIndex] &&
+        evals[nextMoveIndex + 1]
+      ) {
+        throwIfAborted(controller.signal);
+        const index = nextMoveIndex;
+        const move = parsed.moves[index];
+        const previousMove = index > 0 ? parsed.moves[index - 1] : null;
+        const previousReviewed = index > 0 ? reviewedMoves[index - 1] : null;
+        const reviewedMove = buildMoveReview(move, evals[index], evals[index + 1], {
+          previousMove,
+          previousFen: previousMove ? previousMove.beforeFen : null,
+          previousOpponentEpLoss: previousReviewed ? previousReviewed.epLoss : null,
+        });
+        reviewedMoves.push(reviewedMove);
+        nextMoveIndex += 1;
+        onMove?.(reviewedMove);
+      }
+    }
+
+    throwIfAborted(controller.signal);
+    const summary = summarizeReview(reviewedMoves, parsed.result);
+    onSummary?.(summary);
+    return { reviewedMoves, summary };
+  } catch (error) {
+    controller.abort();
+    throw error;
+  } finally {
+    signal?.removeEventListener('abort', onParentAbort);
   }
-
-  const summary = summarizeReview(reviewedMoves, parsed.result);
-  onSummary?.(summary);
-  return { reviewedMoves, summary };
 }

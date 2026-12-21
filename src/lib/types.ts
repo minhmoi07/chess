@@ -3,11 +3,16 @@ export type Orientation = 'white' | 'black';
 export type GameResult = '1-0' | '0-1' | '1/2-1/2' | '*';
 
 export type Classification =
+  | 'brilliant'
+  | 'great'
   | 'best'
   | 'excellent'
   | 'good'
+  | 'book'
+  | 'forced'
   | 'inaccuracy'
   | 'mistake'
+  | 'miss'
   | 'blunder';
 
 export interface EngineScore {
@@ -55,7 +60,12 @@ export interface ReviewedMove extends GameMove {
   classification: Classification;
   accuracy: number;
   winDrop: number;
+  epLoss: number;
   cpLoss: number;
+  winBefore: number;
+  winAfter: number;
+  epBefore: number;
+  epAfter: number;
   isBest: boolean;
   bestUci: string | null;
   bestSan: string | null;
@@ -68,26 +78,52 @@ export interface ReviewedMove extends GameMove {
   topLinesBefore: EngineLine[];
   topLinesAfter: EngineLine[];
   bestReply: BestReply | null;
+  isBook: boolean;
+  legalMoveCount: number;
+  isRecapture: boolean;
+  materialLost: number;
+  isSacrifice: boolean;
 }
 
 export type MoveCounts = Record<Classification, number>;
 
+export interface AccuracyBreakdownSide {
+  weighted: number;
+  harmonic: number;
+  value: number;
+}
+
 export interface ReviewSummary {
   accuracy: { white: number | null; black: number | null };
+  accuracyBreakdown?: {
+    white: AccuracyBreakdownSide | null;
+    black: AccuracyBreakdownSide | null;
+  };
+  accuracyNote?: string;
   counts: { white: MoveCounts; black: MoveCounts };
   keyMomentPly: number | null;
   result: GameResult;
   totalPlies: number;
 }
 
+export interface EngineCacheStats {
+  size: number;
+  maxEntries: number;
+  hits: number;
+  misses: number;
+}
+
 export interface EngineStats {
   available: boolean;
   name: string;
+  author?: string | null;
+  nnue?: string | null;
   workers: number;
   threads: number;
   hashMB: number;
   busy: number;
   queued: number;
+  cache?: EngineCacheStats;
   error: string | null;
 }
 
@@ -123,7 +159,16 @@ export interface PlayPreferences {
   side: 'white' | 'black' | 'random';
   level: number;
   reviewDepth: number;
+  showArrow: boolean;
+  animatePieces: boolean;
+  animationMs: number;
+  replaySpeed: number;
 }
+
+export type BoardPreferences = Pick<
+  PlayPreferences,
+  'showArrow' | 'animatePieces' | 'animationMs' | 'replaySpeed'
+>;
 
 export interface BoardMoveInput {
   from: string;

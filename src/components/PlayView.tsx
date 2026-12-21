@@ -71,6 +71,8 @@ interface PlayViewProps {
   levels: PlayLevel[];
   preferences: Pick<PlayPreferences, 'side' | 'level'>;
   onPreferencesChange: (preferences: Pick<PlayPreferences, 'side' | 'level'>) => void;
+  animatePieces: boolean;
+  animationMs: number;
   onGameFinished: (pgn: string, info: { playerColor: 'w' | 'b'; result: GameResult }) => void;
 }
 
@@ -80,6 +82,8 @@ export function PlayView({
   levels,
   preferences,
   onPreferencesChange,
+  animatePieces,
+  animationMs,
   onGameFinished,
 }: PlayViewProps) {
   const gameRef = useRef(new Chess());
@@ -284,6 +288,8 @@ export function PlayView({
               interactive={active && phase === 'player'}
               movableColor={playerColor}
               lastMove={lastMove}
+              animatePieces={animatePieces}
+              animationMs={animationMs}
               onMove={handlePlayerMove}
               boardLabel="Bàn cờ luyện tập"
             />

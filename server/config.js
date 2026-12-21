@@ -32,6 +32,8 @@ export function loadConfig(env = process.env) {
       threads,
       hashMB,
       maxQueue: 24,
+      maxCacheEntries: clampInt(env.ENGINE_CACHE_ENTRIES, 2000, 100, 20_000),
+      timeoutExtraMs: clampInt(env.ENGINE_TIMEOUT_EXTRA_MS, 8000, 1000, 30_000),
     },
     limits: {
       maxReviewPlies: clampInt(env.MAX_REVIEW_PLIES, 200, 10, 400),

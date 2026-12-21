@@ -68,12 +68,19 @@ export function MoveList({
     if (!item) return <span className="move-cell is-empty" aria-hidden="true" />;
 
     const selected = selectedPly === item.ply;
-    const showMark = Boolean(item.classification);
-    const className = `move-cell ${selected ? 'is-selected' : ''} ${clickable ? 'is-clickable' : ''}`;
+    const classification = item.classification ?? null;
+    const className = [
+      'move-cell',
+      selected ? 'is-selected' : '',
+      clickable ? 'is-clickable' : '',
+      classification ? `has-${classification}` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
     const inner = (
       <>
         <span className="move-mark-slot">
-          {showMark && item.classification && <MoveMark classification={item.classification} />}
+          {classification && <MoveMark classification={classification} />}
         </span>
         <span className="move-san">{item.san}</span>
       </>
@@ -87,7 +94,7 @@ export function MoveList({
           onClick={() => onSelect(item.ply)}
           aria-current={selected ? 'true' : undefined}
           aria-label={`Nước ${item.moveNumber}${item.color === 'w' ? '.' : '...'} ${item.san}${
-            item.classification ? `, ${CLASSIFICATION_LABELS[item.classification]}` : ''
+            classification ? `, ${CLASSIFICATION_LABELS[classification]}` : ''
           }`}
         >
           {inner}

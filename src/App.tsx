@@ -19,7 +19,17 @@ type View = 'play' | 'review';
 
 const PREFS_KEY = 'co-vua.prefs.v1';
 
-const DEFAULT_PREFS: PlayPreferences = { side: 'white', level: 2, reviewDepth: 14 };
+const DEFAULT_PREFS: PlayPreferences = {
+  side: 'white',
+  level: 2,
+  reviewDepth: 14,
+  showArrow: true,
+  animatePieces: true,
+  animationMs: 200,
+  replaySpeed: 1,
+};
+
+const REPLAY_SPEEDS = [0.5, 1, 1.5, 2];
 
 const FALLBACK_LEVELS: PlayLevel[] = [
   { level: 1, label: 'Mới chơi', depth: 3, movetimeMs: 120 },
@@ -51,7 +61,22 @@ function loadPreferences(): PlayPreferences {
       typeof record.reviewDepth === 'number' && record.reviewDepth >= 10 && record.reviewDepth <= 20
         ? Math.round(record.reviewDepth)
         : DEFAULT_PREFS.reviewDepth;
-    return { side, level, reviewDepth };
+    const showArrow =
+      typeof record.showArrow === 'boolean' ? record.showArrow : DEFAULT_PREFS.showArrow;
+    const animatePieces =
+      typeof record.animatePieces === 'boolean' ? record.animatePieces : DEFAULT_PREFS.animatePieces;
+    const animationMs =
+      typeof record.animationMs === 'number' &&
+      Number.isFinite(record.animationMs) &&
+      record.animationMs >= 180 &&
+      record.animationMs <= 220
+        ? Math.round(record.animationMs)
+        : DEFAULT_PREFS.animationMs;
+    const replaySpeed =
+      typeof record.replaySpeed === 'number' && REPLAY_SPEEDS.includes(record.replaySpeed)
+        ? record.replaySpeed
+        : DEFAULT_PREFS.replaySpeed;
+    return { side, level, reviewDepth, showArrow, animatePieces, animationMs, replaySpeed };
   } catch {
     return { ...DEFAULT_PREFS };
   }
@@ -106,6 +131,10 @@ export default function App() {
 
   const handleReviewDepth = useCallback((depth: number) => {
     setPreferences((current) => ({ ...current, reviewDepth: depth }));
+  }, []);
+
+  const handlePreferencesChange = useCallback((partial: Partial<PlayPreferences>) => {
+    setPreferences((current) => ({ ...current, ...partial }));
   }, []);
 
   const handleGameFinished = useCallback(
@@ -163,6 +192,8 @@ export default function App() {
           levels={levels}
           preferences={{ side: preferences.side, level: preferences.level }}
           onPreferencesChange={handlePlayPreferences}
+          animatePieces={preferences.animatePieces}
+          animationMs={preferences.animationMs}
           onGameFinished={handleGameFinished}
         />
         <ReviewView
@@ -175,6 +206,8 @@ export default function App() {
           limits={limits}
           llmSettings={llmSettings}
           onOpenSettings={() => setSettingsOpen(true)}
+          boardPreferences={preferences}
+          onBoardPreferencesChange={handlePreferencesChange}
         />
       </main>
 
@@ -186,6 +219,8 @@ export default function App() {
         <SettingsModal
           settings={llmSettings}
           engineName={engineName}
+          boardPreferences={preferences}
+          onBoardPreferencesChange={handlePreferencesChange}
           onSave={handleSaveSettings}
           onClear={handleClearSettings}
           onClose={() => setSettingsOpen(false)}

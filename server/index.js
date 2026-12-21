@@ -76,13 +76,15 @@ export async function startServer() {
     threads: config.engine.threads,
     hashMB: config.engine.hashMB,
     maxQueue: config.engine.maxQueue,
+    maxCacheEntries: config.engine.maxCacheEntries,
+    timeoutExtraMs: config.engine.timeoutExtraMs,
   });
 
   try {
     await pool.init();
     const stats = pool.stats();
     console.log(
-      `[engine] ${stats.name} sẵn sàng · ${stats.workers} worker × ${stats.threads} thread · hash ${stats.hashMB} MB`,
+      `[engine] ${stats.name}${stats.author ? ` · ${stats.author}` : ''} sẵn sàng · ${stats.workers} worker × ${stats.threads} thread · hash ${stats.hashMB} MB${stats.nnue ? ` · NNUE ${stats.nnue}` : ''}`,
     );
   } catch (error) {
     console.error(`[engine] ${error.message}`);
@@ -222,6 +224,7 @@ export async function startServer() {
         skill: level.skill,
         multipv: 1,
         priority: 0,
+        cache: false,
         signal,
       });
       if (!result.bestmove) throw new EngineError('Stockfish không tìm thấy nước đi.', 'ENGINE_EMPTY');

@@ -63,8 +63,8 @@ export function Header({
         <button
           type="button"
           className="icon-btn settings-btn"
-          aria-label="Cài đặt AI"
-          title="Cài đặt AI"
+          aria-label="Cài đặt"
+          title="Cài đặt"
           onClick={onOpenSettings}
         >
           <Settings size={20} strokeWidth={2.1} />

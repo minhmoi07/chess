@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { EngineClient } from '../lib/engineClient';
+import type { EngineClient, ReviewEngineInfo } from '../lib/engineClient';
 import { isAbort } from '../lib/engineClient';
 import type { Orientation, ReviewGame, ReviewSummary, ReviewedMove } from '../lib/types';
 
@@ -12,7 +12,7 @@ export interface ReviewSession {
   status: ReviewStatus;
   error: string | null;
   game: ReviewGame | null;
-  engine: { name: string; depth: number; multipv: number } | null;
+  engine: ReviewEngineInfo | null;
   totalPlies: number;
   reviewed: Record<number, ReviewedMove>;
   summary: ReviewSummary | null;

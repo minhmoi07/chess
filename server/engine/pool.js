@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { accessSync, constants as fsConstants } from 'node:fs';
 import readline from 'node:readline';
-import { parseBestmove, parseInfoLine, toEngineLine } from './uci.js';
+import { PositionCache } from '../review/cache.js';
+import { parseBestmove, parseInfoLine, parseUciOptionLine, toEngineLine } from './uci.js';
 
 export class EngineError extends Error {
   constructor(message, code = 'ENGINE_ERROR') {
@@ -28,16 +29,34 @@ function sortedLines(ctx) {
   return [...ctx.lines.values()].sort((a, b) => a.multipv - b.multipv);
 }
 
+function cloneResult(result) {
+  return {
+    lines: result.lines.map((line) => ({
+      multipv: line.multipv,
+      depth: line.depth,
+      score: { type: line.score.type, value: line.score.value },
+      pvUci: [...line.pvUci],
+      pvSan: [...(line.pvSan || [])],
+      ...(line.nodes !== undefined ? { nodes: line.nodes } : {}),
+      ...(line.nps !== undefined ? { nps: line.nps } : {}),
+    })),
+    bestmove: result.bestmove,
+    ponder: result.ponder,
+    depth: result.depth,
+  };
+}
+
 /**
  * One persistent Stockfish process. A worker runs exactly one search at a time;
  * EnginePool is responsible for scheduling.
  */
 export class StockfishWorker {
-  constructor({ binary, threads, hashMB, label = 0 }) {
+  constructor({ binary, threads, hashMB, label = 0, timeoutExtraMs = 8000 }) {
     this.binary = binary;
     this.threads = threads;
     this.hashMB = hashMB;
     this.label = label;
+    this.timeoutExtraMs = timeoutExtraMs;
     this.proc = null;
     this.rl = null;
     this.alive = false;
@@ -46,12 +65,20 @@ export class StockfishWorker {
     this.current = null;
     this.waiters = [];
     this.name = null;
+    this.author = null;
+    this.options = {};
+    this.nnue = null;
     this.stderrTail = '';
   }
 
   async start() {
     this.exited = false;
     this.alive = true;
+    this.name = null;
+    this.author = null;
+    this.options = {};
+    this.nnue = null;
+    this.stderrTail = '';
     const proc = spawn(this.binary, [], { stdio: ['pipe', 'pipe', 'pipe'] });
     this.proc = proc;
 
@@ -85,6 +112,8 @@ export class StockfishWorker {
       const readyWait = this._waitFor((line) => line === 'readyok', 25_000, 'Stockfish không sẵn sàng.');
       this._send('isready');
       await readyWait;
+      const evalFile = this.options.EvalFile;
+      this.nnue = typeof evalFile === 'string' && /\.nnue$/i.test(evalFile) ? evalFile : null;
       this.ready = true;
     } catch (error) {
       this.kill();
@@ -141,6 +170,14 @@ export class StockfishWorker {
   _onLine(line) {
     if (line.startsWith('id name ')) {
       this.name = line.slice('id name '.length).trim();
+    } else if (line.startsWith('id author ')) {
+      this.author = line.slice('id author '.length).trim();
+    } else if (line.startsWith('option name ')) {
+      const option = parseUciOptionLine(line);
+      if (option) this.options[option.name] = option.default;
+    } else if (line.startsWith('info string NNUE evaluation using ')) {
+      const file = line.slice('info string NNUE evaluation using '.length).trim().split(/\s+/)[0];
+      if (file && /\.nnue$/i.test(file)) this.nnue = file;
     }
 
     if (this._resolveWaiter(line)) return;
@@ -160,7 +197,9 @@ export class StockfishWorker {
 
     if (line.startsWith('bestmove')) {
       const best = parseBestmove(line);
-      if (ctx.cancelRequested) {
+      if (ctx.forceError) {
+        this._finish(ctx, ctx.forceError);
+      } else if (ctx.cancelRequested) {
         this._finish(ctx, abortError());
       } else {
         this._finish(ctx, null, best);
@@ -201,15 +240,16 @@ export class StockfishWorker {
     ctx.emitTimer = null;
   }
 
-  _forceStop(ctx, message) {
-    if (ctx.done || ctx.forceStopping) return;
+  _forceStop(ctx, error, graceMs = 1200) {
+    if (ctx.done) return;
+    if (!ctx.forceError) ctx.forceError = error;
+    if (ctx.forceStopping) return;
     ctx.forceStopping = true;
     this._safeSend('stop');
     ctx.killTimer = setTimeout(() => {
-      const error = new EngineError(message, 'ENGINE_TIMEOUT');
-      this._finish(ctx, error);
+      this._finish(ctx, ctx.forceError || error);
       this.kill();
-    }, 1200);
+    }, graceMs);
   }
 
   _finish(ctx, error, best = null) {
@@ -291,6 +331,7 @@ export class StockfishWorker {
         lines: new Map(),
         cancelRequested: false,
         forceStopping: false,
+        forceError: null,
         done: false,
         lastEmit: 0,
         emitTimer: null,
@@ -300,15 +341,18 @@ export class StockfishWorker {
       };
       this.current = ctx;
 
+      const timeoutLimit = Number.isFinite(job.timeoutMs)
+        ? job.timeoutMs
+        : (job.movetimeMs || 1000) + this.timeoutExtraMs;
       ctx.watchdog = setTimeout(() => {
-        this._forceStop(ctx, 'Stockfish phản hồi quá lâu.');
-      }, (job.movetimeMs || 1000) + 5000);
+        this._forceStop(ctx, new EngineError('Stockfish phản hồi quá lâu.', 'ENGINE_TIMEOUT'), 1500);
+      }, Math.max(500, timeoutLimit));
 
       if (job.signal) {
         ctx.abortHandler = () => {
           if (ctx.done || ctx.cancelRequested) return;
           ctx.cancelRequested = true;
-          this._safeSend('stop');
+          this._forceStop(ctx, abortError(), 1500);
         };
         job.signal.addEventListener('abort', ctx.abortHandler, { once: true });
       }
@@ -332,13 +376,26 @@ export class StockfishWorker {
  * "play" and live "analyze" jobs are served before background game review.
  */
 export class EnginePool {
-  constructor({ binary, workers = 2, threads = 2, hashMB = 384, maxQueue = 24, displayName = null }) {
+  constructor({
+    binary,
+    workers = 2,
+    threads = 2,
+    hashMB = 384,
+    maxQueue = 24,
+    displayName = null,
+    maxCacheEntries = 2000,
+    timeoutExtraMs = 8000,
+  }) {
     this.binary = binary;
     this.workerCount = workers;
     this.threads = threads;
     this.hashMB = hashMB;
     this.maxQueue = maxQueue;
     this.displayName = displayName;
+    this.maxCacheEntries = maxCacheEntries;
+    this.timeoutExtraMs = timeoutExtraMs;
+    this.cache = new PositionCache({ maxEntries: maxCacheEntries });
+    this.engineKey = '';
     this.slots = Array.from({ length: workers }, (_, id) => ({ id, worker: null, busy: false }));
     this.queue = [];
     this.seq = 0;
@@ -376,9 +433,20 @@ export class EnginePool {
     this.closed = false;
     this.initialized = true;
     this.initError = null;
+    const sample = this.slots.find((slot) => slot.worker?.name)?.worker;
     if (!this.displayName) {
-      this.displayName = this.slots.find((slot) => slot.worker?.name)?.worker?.name || 'Stockfish';
+      this.displayName = sample?.name || 'Stockfish';
     }
+    // Engine identity/version + search topology form the cache namespace, so
+    // results computed by an older binary or different limits are never reused.
+    this.engineKey = [
+      sample?.name || this.displayName,
+      sample?.author || '',
+      sample?.nnue || '',
+      `t${this.threads}`,
+      `h${this.hashMB}`,
+    ].join('|');
+    this.cache.clear();
     return this;
   }
 
@@ -388,10 +456,26 @@ export class EnginePool {
       threads: this.threads,
       hashMB: this.hashMB,
       label: slot.id,
+      timeoutExtraMs: this.timeoutExtraMs,
     });
     await worker.start();
     slot.worker = worker;
     return worker;
+  }
+
+  clearCache() {
+    this.cache.clear();
+  }
+
+  _cacheKeyFor({ fen, depth, movetimeMs, multipv, skill }) {
+    return PositionCache.key({
+      engineKey: this.engineKey,
+      fen,
+      depth,
+      movetimeMs,
+      multipv,
+      skill,
+    });
   }
 
   /**
@@ -405,17 +489,29 @@ export class EnginePool {
     if (options.signal?.aborted) return Promise.reject(abortError());
     if (this.queue.length >= this.maxQueue) return Promise.reject(new EngineBusyError());
 
+    const params = {
+      fen: options.fen,
+      depth: options.depth,
+      movetimeMs: options.movetimeMs ?? 1000,
+      skill: options.skill ?? 20,
+      multipv: options.multipv ?? 1,
+      timeoutMs: options.timeoutMs,
+    };
+    const cacheEnabled = options.cache !== false;
+    const cacheKey = cacheEnabled ? this._cacheKeyFor(params) : null;
+    if (cacheKey) {
+      const cached = this.cache.get(cacheKey);
+      if (cached) return Promise.resolve(cloneResult(cached));
+    }
+
     return new Promise((resolve, reject) => {
       const job = {
         id: ++this.seq,
-        fen: options.fen,
-        depth: options.depth,
-        movetimeMs: options.movetimeMs ?? 1000,
-        skill: options.skill ?? 20,
-        multipv: options.multipv ?? 1,
+        ...params,
         priority: options.priority ?? 0,
         signal: options.signal,
         onUpdate: options.onUpdate,
+        cacheKey,
         resolve,
         reject,
         state: 'queued',
@@ -479,6 +575,7 @@ export class EnginePool {
         await this._spawnWorker(slot);
       }
       const result = await slot.worker.run(job);
+      if (job.cacheKey) this.cache.set(job.cacheKey, cloneResult(result));
       job.state = 'done';
       job.resolve(result);
     } catch (error) {
@@ -496,11 +593,14 @@ export class EnginePool {
     return {
       available: this.initialized && !this.closed,
       name: sample?.name || this.displayName || 'Stockfish',
+      author: sample?.author || null,
+      nnue: sample?.nnue || null,
       workers: this.workerCount,
       threads: this.threads,
       hashMB: this.hashMB,
       busy,
       queued: this.queue.length,
+      cache: this.cache.stats(),
       error: this.initError ? this.initError.message : null,
     };
   }

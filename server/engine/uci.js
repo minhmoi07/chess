@@ -114,6 +114,23 @@ export function toEngineLine(info) {
   };
 }
 
+export function parseUciOptionLine(line) {
+  if (typeof line !== 'string' || !line.startsWith('option name ')) return null;
+  const match = /^option name (.+?) type (\S+)(?: default (.*?))?(?: min (-?\d+))?(?: max (-?\d+))?$/.exec(
+    line.trim(),
+  );
+  if (!match) return null;
+  const [, name, type, rawDefault, rawMin, rawMax] = match;
+  const value = rawDefault === undefined ? null : rawDefault === '<empty>' ? '' : rawDefault;
+  return {
+    name,
+    type,
+    default: value,
+    min: rawMin === undefined ? null : Number(rawMin),
+    max: rawMax === undefined ? null : Number(rawMax),
+  };
+}
+
 export function parseBestmove(line) {
   if (typeof line !== 'string' || !line.startsWith('bestmove')) return null;
   const parts = line.trim().split(/\s+/);

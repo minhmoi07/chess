@@ -38,9 +38,17 @@ export interface PlayResult {
   depth: number;
 }
 
+export interface ReviewEngineInfo {
+  name: string;
+  depth: number;
+  multipv: number;
+  author?: string;
+  nnue?: string;
+}
+
 export interface ReviewStartData {
   game: ReviewGame;
-  engine: { name: string; depth: number; multipv: number };
+  engine: ReviewEngineInfo;
   totalPlies: number;
 }
 

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { parseBestmove, parseInfoLine, toEngineLine } from '../server/engine/uci.js';
+import {
+  parseBestmove,
+  parseInfoLine,
+  parseUciOptionLine,
+  toEngineLine,
+} from '../server/engine/uci.js';
 
 describe('parseInfoLine', () => {
   it('parses depth, multipv, cp score and pv', () => {
@@ -80,5 +85,36 @@ describe('parseBestmove', () => {
   it('returns null for other lines', () => {
     expect(parseBestmove('info depth 1')).toBeNull();
     expect(parseBestmove(undefined)).toBeNull();
+  });
+});
+
+describe('parseUciOptionLine', () => {
+  it('parses numeric and string options with defaults and bounds', () => {
+    expect(parseUciOptionLine('option name Threads type spin default 1 min 1 max 1024')).toEqual({
+      name: 'Threads',
+      type: 'spin',
+      default: '1',
+      min: 1,
+      max: 1024,
+    });
+    expect(parseUciOptionLine('option name EvalFile type string default nn-1a298aa575a0.nnue')).toEqual({
+      name: 'EvalFile',
+      type: 'string',
+      default: 'nn-1a298aa575a0.nnue',
+      min: null,
+      max: null,
+    });
+    expect(parseUciOptionLine('option name UCI_ShowWDL type check default false')).toEqual({
+      name: 'UCI_ShowWDL',
+      type: 'check',
+      default: 'false',
+      min: null,
+      max: null,
+    });
+  });
+
+  it('ignores unrelated lines', () => {
+    expect(parseUciOptionLine('id name Stockfish 19')).toBeNull();
+    expect(parseUciOptionLine('')).toBeNull();
   });
 });
