@@ -81,6 +81,11 @@ function negateScore(score: EngineScore): EngineScore {
   return { type: score.type, value: -score.value };
 }
 
+function uciToArrow(uci: string | null | undefined): { from: string; to: string } | null {
+  if (!uci || uci.length < 4) return null;
+  return { from: uci.slice(0, 2), to: uci.slice(2, 4) };
+}
+
 /** Convert live engine lines (side-to-move POV) into White's point of view. */
 function linesFromWhite(lines: EngineLine[], sideToMove: 'w' | 'b'): EngineLine[] {
   if (sideToMove === 'w') return lines;
@@ -499,6 +504,21 @@ export function ReviewView({
 
   const llmConfigured = isLlmConfigured(llmSettings);
 
+  // Green arrow: in explore mode it is Stockfish's top live move; in review it is
+  // the move Stockfish suggested instead of the played one for the selected ply.
+  const boardArrow = showImport
+    ? null
+    : explore
+      ? uciToArrow(live?.lines[0]?.pvUci[0])
+      : uciToArrow(reviewedMove?.bestUci);
+  const arrowCaption = showImport || !boardArrow
+    ? null
+    : explore
+      ? 'nước tốt nhất của Stockfish cho thế cờ đang thử'
+      : reviewedMove && !reviewedMove.isBest && reviewedMove.bestSan
+        ? `Stockfish đề xuất ${reviewedMove.bestSan} thay cho ${reviewedMove.san}`
+        : 'nước đã đi trùng nước tốt nhất của Stockfish';
+
   return (
     <section className={active ? 'view' : 'view is-hidden'} aria-hidden={!active}>
       <div className="workspace">
@@ -510,6 +530,7 @@ export function ReviewView({
               orientation={orientation}
               interactive={active && !showImport && Boolean(game)}
               lastMove={showImport ? null : boardLastMove}
+              arrow={boardArrow}
               onMove={handleBoardMove}
               boardLabel="Bàn cờ phân tích"
             />
@@ -605,6 +626,12 @@ export function ReviewView({
               </>
             )}
           </div>
+
+          {arrowCaption && (
+            <p className="board-arrow-caption">
+              <span className="board-arrow-glyph" aria-hidden="true">➜</span> Mũi tên xanh: {arrowCaption}
+            </p>
+          )}
         </div>
 
         {showImport ? (

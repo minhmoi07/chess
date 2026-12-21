@@ -207,7 +207,7 @@ export function ExploreCoachCard({
         </div>
       )}
 
-      <p className="ai-note">Đi một nước hợp lệ trên bàn cờ để thử biến khác.</p>
+      <p className="ai-note">Mũi tên xanh là nước tốt nhất. Đi một nước hợp lệ trên bàn cờ để thử biến khác.</p>
     </div>
   );
 }

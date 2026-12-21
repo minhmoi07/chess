@@ -22,6 +22,11 @@ function pieceCode(color: string, type: string): string {
   return `${color}${type.toUpperCase()}`;
 }
 
+export interface BoardArrow {
+  from: string;
+  to: string;
+}
+
 interface ChessBoardProps {
   fen: string;
   orientation: Orientation;
@@ -29,8 +34,54 @@ interface ChessBoardProps {
   /** Which color may be picked up. Defaults to the side to move. */
   movableColor?: 'w' | 'b' | null;
   lastMove?: { from: string; to: string } | null;
+  /** Stockfish's suggested move, drawn as a green arrow over the board. */
+  arrow?: BoardArrow | null;
   onMove?: (move: BoardMoveInput, san: string) => void;
   boardLabel?: string;
+}
+
+/** Center of a square in an 800x800 viewBox (each square is 100 units). */
+function squareCenter(square: string, orientation: Orientation): { x: number; y: number } | null {
+  if (!/^[a-h][1-8]$/.test(square)) return null;
+  const file = square.charCodeAt(0) - 97;
+  const rank = square.charCodeAt(1) - 48;
+  const col = orientation === 'white' ? file : 7 - file;
+  const row = orientation === 'white' ? 8 - rank : rank - 1;
+  return { x: col * 100 + 50, y: row * 100 + 50 };
+}
+
+interface ArrowGeometry {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  head: string;
+}
+
+function buildArrowGeometry(arrow: BoardArrow, orientation: Orientation): ArrowGeometry | null {
+  const start = squareCenter(arrow.from, orientation);
+  const end = squareCenter(arrow.to, orientation);
+  if (!start || !end || (start.x === end.x && start.y === end.y)) return null;
+
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const length = Math.hypot(dx, dy);
+  const ux = dx / length;
+  const uy = dy / length;
+  const tipX = end.x - ux * 26;
+  const tipY = end.y - uy * 26;
+  const baseX = tipX - ux * 54;
+  const baseY = tipY - uy * 54;
+  const perpX = -uy * 31;
+  const perpY = ux * 31;
+
+  return {
+    x1: start.x,
+    y1: start.y,
+    x2: baseX + ux * 6,
+    y2: baseY + uy * 6,
+    head: `${tipX},${tipY} ${baseX + perpX},${baseY + perpY} ${baseX - perpX},${baseY - perpY}`,
+  };
 }
 
 interface PromotionState {
@@ -45,6 +96,7 @@ export function ChessBoard({
   interactive = false,
   movableColor = null,
   lastMove = null,
+  arrow = null,
   onMove,
   boardLabel = 'Bàn cờ',
 }: ChessBoardProps) {
@@ -200,6 +252,7 @@ export function ChessBoard({
 
   const promotionCol = promotion ? displayedFiles.indexOf(promotion.to[0] as (typeof FILES)[number]) : 0;
   const promotionRow = promotion ? displayedRanks.indexOf(Number(promotion.to[1]) as (typeof RANKS)[number]) : 0;
+  const arrowGeometry = arrow ? buildArrowGeometry(arrow, orientation) : null;
 
   return (
     <div
@@ -265,6 +318,19 @@ export function ChessBoard({
             </button>
           );
         }),
+      )}
+
+      {arrowGeometry && (
+        <svg className="board-arrow" viewBox="0 0 800 800" aria-hidden="true" focusable="false">
+          <line
+            className="board-arrow-line"
+            x1={arrowGeometry.x1}
+            y1={arrowGeometry.y1}
+            x2={arrowGeometry.x2}
+            y2={arrowGeometry.y2}
+          />
+          <polygon className="board-arrow-head" points={arrowGeometry.head} />
+        </svg>
       )}
 
       {promotion && (
