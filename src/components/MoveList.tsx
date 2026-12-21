@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { MoveMark } from './ClassBadge';
+import { CLASSIFICATION_LABELS } from '../lib/format';
 import type { Classification } from '../lib/types';
 
 export interface MoveListItem {
@@ -18,8 +19,6 @@ interface MoveListProps {
   autoScroll?: boolean;
   emptyText?: string;
 }
-
-const MARKED: Classification[] = ['best', 'inaccuracy', 'mistake', 'blunder'];
 
 interface MoveRow {
   moveNumber: number;
@@ -69,7 +68,7 @@ export function MoveList({
     if (!item) return <span className="move-cell is-empty" aria-hidden="true" />;
 
     const selected = selectedPly === item.ply;
-    const showMark = Boolean(item.classification && MARKED.includes(item.classification));
+    const showMark = Boolean(item.classification);
     const className = `move-cell ${selected ? 'is-selected' : ''} ${clickable ? 'is-clickable' : ''}`;
     const inner = (
       <>
@@ -87,7 +86,9 @@ export function MoveList({
           className={className}
           onClick={() => onSelect(item.ply)}
           aria-current={selected ? 'true' : undefined}
-          aria-label={`Nước ${item.moveNumber}${item.color === 'w' ? '.' : '...'} ${item.san}`}
+          aria-label={`Nước ${item.moveNumber}${item.color === 'w' ? '.' : '...'} ${item.san}${
+            item.classification ? `, ${CLASSIFICATION_LABELS[item.classification]}` : ''
+          }`}
         >
           {inner}
         </button>

@@ -9,7 +9,7 @@ Công cụ học cờ vua tự triển khai trên VPS: chơi với Stockfish, t�
 ## Tính năng
 
 - **Chơi với Stockfish**: 6 cấp độ cố định (Mới chơi → Rất mạnh), chọn cầm Trắng / Đen / Ngẫu nhiên, kéo thả hoặc bấm chọn quân, phong cấp, lật bàn cờ, xin thua. Ván kết thúc (chiếu hết, hòa, đầu hàng…) sẽ tự động chuyển sang phần Phân tích.
-- **Phân tích ván đấu**: mỗi nước đi được Stockfish tính với MultiPV 3; phân loại theo mức giảm xác suất thắng và việc có trùng nước tốt nhất hay không. Có thanh đánh giá, danh sách nước đi kèm dấu chất lượng, độ chính xác hai bên, thẻ huấn luyện viên và biến chính. Mũi tên xanh trên bàn cờ chỉ rõ nước Stockfish đề xuất (hoặc nước tốt nhất khi thử biến).
+- **Phân tích ván đấu**: mỗi nước đi được Stockfish tính với MultiPV 3; phân loại theo mức giảm xác suất thắng và việc có trùng nước tốt nhất hay không. Có thanh đánh giá, danh sách nước đi kèm biểu tượng kiểu chess.com cạnh mỗi nước (★ tốt nhất · !! xuất sắc · ✓ tốt · ?! không chính xác · ! sai lầm · !! sai nghiêm trọng), độ chính xác hai bên, thẻ huấn luyện viên và biến chính. Mũi tên xanh trên bàn cờ chỉ rõ nước Stockfish đề xuất (hoặc nước tốt nhất khi thử biến).
 - **Xem lại & thử biến**: bấm vào nước đi hoặc dùng phím ← → Home End; thử nước khác ngay trên bàn cờ để xem Stockfish phân tích trực tiếp, rồi quay lại ván.
 - **Nhập PGN**: dán trực tiếp hoặc kéo thả / chọn tệp `.pgn`, chọn độ sâu 12 / 14 / 16, hỗ trợ PGN có `SetUp`/`FEN`.
 - **AI giải thích**: nút “AI giải thích nước này” gửi cho LLM đúng dữ liệu Stockfish của nước đang xem (nhãn, điểm trước/sau, nước tốt nhất, biến chính, phản đòn tốt nhất) và yêu cầu chỉ diễn giải, không tự đánh giá.

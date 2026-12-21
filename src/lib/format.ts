@@ -18,13 +18,14 @@ export const CLASSIFICATION_ORDER: Classification[] = [
   'blunder',
 ];
 
+/** Chess.com-style glyphs shown next to each reviewed move. */
 export const CLASSIFICATION_MARKS: Record<Classification, string> = {
   best: '★',
-  excellent: '✓',
+  excellent: '!!',
   good: '✓',
   inaccuracy: '?!',
-  mistake: '?',
-  blunder: '??',
+  mistake: '!',
+  blunder: '!!',
 };
 
 export function formatEval(score: EngineScore | null | undefined): string {

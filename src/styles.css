@@ -1142,7 +1142,7 @@ code {
 .move-mark-slot {
   display: inline-grid;
   place-items: center;
-  width: 10px;
+  width: 26px;
   flex: none;
 }
 
@@ -1153,27 +1153,49 @@ code {
 }
 
 .move-mark {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 21px;
+  height: 20px;
+  padding: 0 3px;
+  border-radius: 6px;
   flex: none;
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: -0.2px;
+  font-variant-numeric: tabular-nums;
 }
 
 .mark-best {
-  background: #3f9a62;
+  background: #2e7d47;
+  font-size: 11px;
+}
+
+.mark-excellent {
+  background: #4c9a5f;
+  font-size: 10px;
+}
+
+.mark-good {
+  background: #74a95c;
 }
 
 .mark-inaccuracy {
-  background: #d5a032;
+  background: #d9a41f;
+  font-size: 9px;
+  letter-spacing: -0.4px;
 }
 
 .mark-mistake {
-  background: #d4773a;
+  background: #dd7a33;
 }
 
 .mark-blunder {
-  background: #c74d44;
+  background: #cf443b;
+  font-size: 10px;
 }
 
 .panel-actions {
