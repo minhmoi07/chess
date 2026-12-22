@@ -20,10 +20,17 @@ export interface EngineScore {
   value: number;
 }
 
+export interface EngineWdl {
+  win: number;
+  draw: number;
+  loss: number;
+}
+
 export interface EngineLine {
   multipv: number;
   depth: number;
   score: EngineScore;
+  wdl?: EngineWdl;
   pvUci: string[];
   pvSan: string[];
 }
@@ -73,6 +80,9 @@ export interface ReviewedMove extends GameMove {
   evalAfter: EngineScore;
   evalWhiteBefore: EngineScore;
   evalWhiteAfter: EngineScore;
+  classificationRaw?: string;
+  classificationEngine?: string;
+  winPercentLoss?: number | null;
   terminalAfter: 'checkmate' | 'draw' | null;
   winnerAfter: Color | null;
   topLinesBefore: EngineLine[];
@@ -83,6 +93,9 @@ export interface ReviewedMove extends GameMove {
   isRecapture: boolean;
   materialLost: number;
   isSacrifice: boolean;
+  sacrificeSquares?: string[];
+  sacrificePoisoned?: boolean;
+  movedToSafety?: boolean;
 }
 
 export type MoveCounts = Record<Classification, number>;
@@ -139,6 +152,12 @@ export interface HealthResponse {
   app: string;
   version: string;
   engine: EngineStats;
+  classifier?: {
+    name: string;
+    version: string;
+    module: string;
+    license: string;
+  };
   limits: {
     maxReviewPlies: number;
     reviewMinDepth: number;

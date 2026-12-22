@@ -67,6 +67,26 @@ describe('parsePgn', () => {
     expect(parsed.moves[0]).toMatchObject({ moveNumber: 2, san: 'Nf3', color: 'w' });
   });
 
+  it('handles castling, en passant and promotion from custom positions', () => {
+    const castleFen = 'r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1';
+    const castle = parsePgn(`[SetUp "1"]\n[FEN "${castleFen}"]\n\n1. O-O O-O-O 2. Rfe1 *`);
+    expect(castle.moves.map((move) => move.san)).toEqual(['O-O', 'O-O-O', 'Rfe1']);
+    expect(castle.moves[0].uci).toBe('e1g1');
+    expect(castle.moves[1].uci).toBe('e8c8');
+
+    const epFen = '8/8/8/3pP3/8/8/8/4K2k w - d6 0 1';
+    const ep = parsePgn(`[SetUp "1"]\n[FEN "${epFen}"]\n\n1. exd6 *`);
+    expect(ep.moves[0]).toMatchObject({ san: 'exd6', uci: 'e5d6', captured: 'p' });
+
+    const promoFen = '8/P7/8/8/8/8/8/4K2k w - - 0 1';
+    const promo = parsePgn(`[SetUp "1"]\n[FEN "${promoFen}"]\n\n1. a8=Q+ *`);
+    expect(promo.moves[0]).toMatchObject({
+      san: 'a8=Q+',
+      uci: 'a7a8q',
+      promotion: 'q',
+    });
+  });
+
   it('rejects empty, illegal and oversized PGNs with Vietnamese errors', () => {
     expect(() => parsePgn('   ')).toThrowError(ReviewInputError);
     expect(() => parsePgn('1. e4 e5 2. Ke3')).toThrowError(/PGN không hợp lệ/);
@@ -218,10 +238,11 @@ describe('buildMoveReview', () => {
     const forced = buildMoveReview(move, before, after, { legalMoveCount: 1 });
     expect(forced.classification).toBe('forced');
     const normal = buildMoveReview(move, before, after);
-    expect(normal.classification).toBe('excellent');
+    // WintrChess labels a non-top move that loses < 1% Win% as Best.
+    expect(normal.classification).toBe('best');
   });
 
-  it('detects a Miss after an opponent error and a Brilliant only with context', () => {
+  it('detects a WintrChess Miss when the reply gives back most of the opponent error', () => {
     const moves = parsePgn('1. e4 e5 2. Nf3 Nc6 3. Bc4 Nh6 4. d3').moves;
     const move = moves[6]; // 4.d3
     const before = {
@@ -232,12 +253,15 @@ describe('buildMoveReview', () => {
         line(cp(150), ['c2c3', 'd7d6'], ['c3', 'd6'], 2),
       ],
     };
+    // White POV drops from +400 (~81%) to +150 (~64%): ~17% Win% loss.
+    // WintrChess Miss: previous error 20%, reply loses 70–140% of that (14–28%).
     const after = {
       terminal: null,
       winner: null,
-      lines: [line(cp(-30), ['d7d6'], ['d6'])],
+      lines: [line(cp(-150), ['d7d6'], ['d6'])],
     };
-    const miss = buildMoveReview(move, before, after, { previousOpponentEpLoss: 0.2 });
+    const miss = buildMoveReview(move, before, after, { lastWinPercentLoss: 0.2 });
+    expect(miss.classificationRaw).toBe('miss');
     expect(miss.classification).toBe('miss');
     const noContext = buildMoveReview(move, before, after);
     expect(noContext.classification).toBe('mistake');
@@ -361,10 +385,17 @@ describe('reviewGame with a fake engine pool', () => {
 
     expect(call).toBe(4); // terminal checkmate position is not sent to Stockfish
     expect(order).toEqual(['start', 'move-1', 'move-2', 'move-3', 'move-4', 'summary']);
-    expect(start.engine).toEqual({ name: 'Fakefish 1', depth: 8, multipv: 3 });
+    expect(start.engine).toEqual({
+      name: 'Fakefish 1',
+      depth: 8,
+      multipv: 3,
+      classifier: 'WintrChess 1.2.12',
+    });
     expect(start.totalPlies).toBe(4);
     expect(start.game.moves.map((m) => m.san)).toEqual(['f3', 'e5', 'g4', 'Qh4#']);
-    expect(moves.map((m) => m.classification)).toEqual(['mistake', 'book', 'blunder', 'best']);
+    // WintrChess classifies 1.f3 as Theory (Barnes Opening), 1...e5 as Best
+    // (the engine's top move), 2.g4 as Blunder and Qh4# as Best checkmate.
+    expect(moves.map((m) => m.classification)).toEqual(['book', 'best', 'blunder', 'best']);
     expect(moves[2].bestReply.san).toBe('Qh4#');
     expect(moves[3].terminalAfter).toBe('checkmate');
     expect(summary.keyMomentPly).toBe(3);
@@ -399,6 +430,7 @@ describe('reviewGame with a fake engine pool', () => {
       name: 'Stockfish 19',
       depth: 8,
       multipv: 3,
+      classifier: 'WintrChess 1.2.12',
       author: 'the Stockfish developers',
       nnue: 'nn-test.nnue',
     });
@@ -426,6 +458,55 @@ describe('reviewGame with a fake engine pool', () => {
       }),
     ).rejects.toMatchObject({ name: 'AbortError' });
     expect(pool.submit).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses one Stockfish search when a position repeats', async () => {
+    // Knight shuffle returns to the exact same position (only clocks differ).
+    const pgn = '1. Nf3 Nf6 2. Ng1 Ng8 3. Nf3 *';
+    const submit = vi.fn(async ({ fen }) => {
+      const game = new Chess(fen);
+      const moves = game.moves({ verbose: true });
+      const move = moves.find((item) => item.from === 'g1' && item.to === 'f3') ?? moves[0];
+      const uci = `${move.from}${move.to}${move.promotion || ''}`;
+      return {
+        bestmove: uci,
+        depth: 8,
+        lines: [engineLine(1, cp(10), [uci], [move.san])],
+      };
+    });
+    const pool = { submit, stats: () => ({ name: 'Fakefish', workers: 1 }) };
+    let summary = null;
+    const result = await reviewGame({
+      pgn,
+      depth: 8,
+      movetimeMs: 10,
+      pool,
+      onSummary: (data) => {
+        summary = data;
+      },
+    });
+    // Positions: start, after Nf3, after Nf6, after Ng1, after Ng8 (repeat of
+    // start), after Nf3 (repeat of ply 1). Only 4 unique positions need search.
+    expect(submit).toHaveBeenCalledTimes(4);
+    expect(result.reviewedMoves).toHaveLength(5);
+    expect(summary.totalPlies).toBe(5);
+  });
+
+  it('reviews a custom-FEN castling move without breaking FEN/SAN handling', async () => {
+    const castleFen = 'r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1';
+    const pgn = `[SetUp "1"]\n[FEN "${castleFen}"]\n\n1. O-O O-O-O *`;
+    const submit = vi.fn(async ({ fen }) => {
+      const game = new Chess(fen);
+      const moves = game.moves({ verbose: true });
+      const castle = moves.find((item) => item.san === 'O-O') ?? moves[0];
+      const uci = `${castle.from}${castle.to}`;
+      return { bestmove: uci, depth: 8, lines: [engineLine(1, cp(15), [uci], [castle.san])] };
+    });
+    const pool = { submit, stats: () => ({ name: 'Fakefish', workers: 1 }) };
+    const result = await reviewGame({ pgn, depth: 8, movetimeMs: 10, pool });
+    expect(result.reviewedMoves.map((move) => move.san)).toEqual(['O-O', 'O-O-O']);
+    expect(result.reviewedMoves[0].uci).toBe('e1g1');
+    expect(result.reviewedMoves[1].uci).toBe('e8c8');
   });
 
   it('propagates engine errors without emitting a partial summary', async () => {

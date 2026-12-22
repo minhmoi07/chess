@@ -24,10 +24,19 @@ describe('parseInfoLine', () => {
     });
   });
 
-  it('parses mate scores and ignores wdl tokens', () => {
+  it('parses mate scores and WDL triples', () => {
     const info = parseInfoLine('info depth 9 multipv 1 score mate 3 wdl 1000 0 0 pv d8h4 g2g3 d8d1');
     expect(info.score).toEqual({ type: 'mate', value: 3 });
+    expect(info.wdl).toEqual({ win: 1000, draw: 0, loss: 0 });
     expect(info.pv).toEqual(['d8h4', 'g2g3', 'd8d1']);
+  });
+
+  it('ignores malformed WDL triples and keeps cp lines intact', () => {
+    const info = parseInfoLine('info depth 8 score cp 35 wdl 450 400 150 nodes 99 pv e2e4 e7e5');
+    expect(info.score).toEqual({ type: 'cp', value: 35 });
+    expect(info.wdl).toEqual({ win: 450, draw: 400, loss: 150 });
+    expect(parseInfoLine('info depth 2 score cp 5 wdl x 1 2 pv e2e4').wdl).toBeNull();
+    expect(parseInfoLine('info depth 2 score cp 5 wdl 0 0 0 pv e2e4').wdl).toBeNull();
   });
 
   it('keeps bound markers so they can be filtered out', () => {
@@ -49,11 +58,14 @@ describe('parseInfoLine', () => {
 
 describe('toEngineLine', () => {
   it('converts a complete info object', () => {
-    const line = toEngineLine(parseInfoLine('info depth 12 multipv 2 score cp 25 pv e2e4 e7e5'));
+    const line = toEngineLine(
+      parseInfoLine('info depth 12 multipv 2 score cp 25 wdl 500 400 100 pv e2e4 e7e5'),
+    );
     expect(line).toMatchObject({
       multipv: 2,
       depth: 12,
       score: { type: 'cp', value: 25 },
+      wdl: { win: 500, draw: 400, loss: 100 },
       pvUci: ['e2e4', 'e7e5'],
       pvSan: [],
     });

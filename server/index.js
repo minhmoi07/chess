@@ -8,6 +8,7 @@ import { Chess } from 'chess.js';
 import { PLAY_LEVELS, ROOT_DIR, loadConfig, reviewMovetimeForDepth } from './config.js';
 import { EngineError, EnginePool } from './engine/pool.js';
 import { pvToSan, reviewGame, uciToSan } from './review/review.js';
+import { WINTR_CHESS_VERSION } from './review/wintrchess.js';
 
 const APP_VERSION = '1.0.0';
 
@@ -63,6 +64,7 @@ function wireLines(fen, lines) {
     multipv: line.multipv,
     depth: line.depth,
     score: { type: line.score.type, value: line.score.value },
+    ...(line.wdl ? { wdl: { win: line.wdl.win, draw: line.wdl.draw, loss: line.wdl.loss } } : {}),
     pvUci: line.pvUci.slice(0, 8),
     pvSan: pvToSan(fen, line.pvUci, 8),
   }));
@@ -115,6 +117,12 @@ export async function startServer() {
       app: 'co-vua-hoc',
       version: APP_VERSION,
       engine: stats,
+      classifier: {
+        name: 'WintrChess',
+        version: WINTR_CHESS_VERSION,
+        module: 'wintrchess/classify',
+        license: 'AGPL-3.0-only',
+      },
       limits: {
         maxReviewPlies: config.limits.maxReviewPlies,
         reviewMinDepth: config.limits.reviewMinDepth,

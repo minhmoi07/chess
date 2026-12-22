@@ -29,12 +29,36 @@ function sortedLines(ctx) {
   return [...ctx.lines.values()].sort((a, b) => a.multipv - b.multipv);
 }
 
+function normalizeUci(uci) {
+  if (typeof uci !== 'string') return '';
+  return uci.toLowerCase();
+}
+
+/**
+ * Keep the engine's own bestmove on the first line even if an incomplete
+ * search only reported a subset of MultiPV lines, and renumber lines densely.
+ */
+function finalizeLines(lines, bestmove) {
+  if (lines.length === 0) return lines;
+  const ordered = [...lines];
+  const target = normalizeUci(bestmove);
+  if (target) {
+    const index = ordered.findIndex((line) => normalizeUci(line.pvUci?.[0]) === target);
+    if (index > 0) {
+      const [match] = ordered.splice(index, 1);
+      ordered.unshift(match);
+    }
+  }
+  return ordered.map((line, index) => ({ ...line, multipv: index + 1 }));
+}
+
 function cloneResult(result) {
   return {
     lines: result.lines.map((line) => ({
       multipv: line.multipv,
       depth: line.depth,
       score: { type: line.score.type, value: line.score.value },
+      ...(line.wdl ? { wdl: { win: line.wdl.win, draw: line.wdl.draw, loss: line.wdl.loss } } : {}),
       pvUci: [...line.pvUci],
       pvSan: [...(line.pvSan || [])],
       ...(line.nodes !== undefined ? { nodes: line.nodes } : {}),
@@ -108,6 +132,11 @@ export class StockfishWorker {
       this._send(`setoption name Hash value ${this.hashMB}`);
       this._send('setoption name MultiPV value 1');
       this._send('setoption name Skill Level value 20');
+      // Stockfish exposes WDL (win/draw/loss per 1000) for every PV. Keep it
+      // alongside cp/mate so the client can inspect model-independent chances.
+      if ('UCI_ShowWDL' in this.options) {
+        this._send('setoption name UCI_ShowWDL value true');
+      }
 
       const readyWait = this._waitFor((line) => line === 'readyok', 25_000, 'Stockfish không sẵn sàng.');
       this._send('isready');
@@ -190,6 +219,9 @@ export class StockfishWorker {
       if (!parsed || parsed.depth === null) return;
       const engineLine = toEngineLine(parsed);
       if (!engineLine || engineLine.pvUci.length === 0) return;
+      const previous = ctx.lines.get(engineLine.multipv);
+      // Ignore a stale, shallower report if one ever arrives out of order.
+      if (previous && previous.depth > engineLine.depth) return;
       ctx.lines.set(engineLine.multipv, engineLine);
       this._scheduleUpdate(ctx);
       return;
@@ -266,13 +298,18 @@ export class StockfishWorker {
       return;
     }
 
-    const lines = sortedLines(ctx);
+    const lines = finalizeLines(sortedLines(ctx), best?.bestmove ?? null);
     const depth = lines.reduce((max, item) => Math.max(max, item.depth), 0);
     if (!best || (!best.bestmove && lines.length === 0)) {
       ctx.reject(new EngineError('Stockfish không trả về nước đi.', 'ENGINE_EMPTY'));
       return;
     }
-    ctx.resolve({ lines, bestmove: best.bestmove, ponder: best.ponder, depth });
+    const bestmove = best.bestmove || lines[0]?.pvUci?.[0] || null;
+    if (!bestmove && lines.length === 0) {
+      ctx.reject(new EngineError('Stockfish không trả về nước đi.', 'ENGINE_EMPTY'));
+      return;
+    }
+    ctx.resolve({ lines, bestmove, ponder: best.ponder || null, depth });
   }
 
   _handleExit(error) {
@@ -445,6 +482,7 @@ export class EnginePool {
       sample?.nnue || '',
       `t${this.threads}`,
       `h${this.hashMB}`,
+      'wdl1',
     ].join('|');
     this.cache.clear();
     return this;

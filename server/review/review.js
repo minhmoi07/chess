@@ -1,15 +1,21 @@
 import { Chess } from 'chess.js';
 import { EngineError, abortError } from '../engine/pool.js';
-import { isBookPosition } from './book.js';
 import {
   ACCURACY_FORMULA_NOTE,
   CLASSIFICATION_CONFIG,
-  classifyMove,
+  accuracyFromWinDrop,
   computeGameAccuracy,
   emptyCounts,
   negateScore,
+  scoreToCp,
+  winPercent,
 } from './classify.js';
-import { analyzeMoveTactics, materialLostByMove } from './tactics.js';
+import { materialLostByMove } from './tactics.js';
+import {
+  WINTR_CHESS_VERSION,
+  classifyWithWintrChess,
+  rawWinPercentLoss,
+} from './wintrchess.js';
 
 export const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const PV_LIMIT = 8;
@@ -64,14 +70,6 @@ function countLegalMoves(fen) {
     return new Chess(fen).moves().length;
   } catch {
     return 2;
-  }
-}
-
-function wasInCheck(fen) {
-  try {
-    return new Chess(fen).inCheck();
-  } catch {
-    return false;
   }
 }
 
@@ -209,6 +207,7 @@ function publicEngineLine(line) {
     multipv: line.multipv,
     depth: line.depth,
     score: { type: line.score.type, value: line.score.value },
+    ...(line.wdl ? { wdl: { win: line.wdl.win, draw: line.wdl.draw, loss: line.wdl.loss } } : {}),
     pvUci: line.pvUci.slice(0, PV_LIMIT),
     pvSan: line.pvSan.slice(0, PV_LIMIT),
   };
@@ -235,6 +234,7 @@ async function analyzePosition(position, { pool, depth, movetimeMs, signal }) {
       multipv: line.multipv,
       depth: line.depth,
       score: { type: line.score.type, value: line.score.value },
+      ...(line.wdl ? { wdl: { win: line.wdl.win, draw: line.wdl.draw, loss: line.wdl.loss } } : {}),
       pvUci: line.pvUci.slice(0, PV_LIMIT),
       pvSan: pvToSan(position.fen, line.pvUci, PV_LIMIT),
     }))
@@ -244,21 +244,31 @@ async function analyzePosition(position, { pool, depth, movetimeMs, signal }) {
   if (lines.length === 0) {
     throw new EngineError('Stockfish không trả về biến hợp lệ cho thế cờ này.', 'ENGINE_EMPTY');
   }
-  return { fen: position.fen, terminal: null, winner: null, lines };
+  return {
+    fen: position.fen,
+    terminal: null,
+    winner: null,
+    lines,
+    bestmove: result.bestmove || lines[0].pvUci[0] || null,
+  };
 }
 
 /**
- * Combine Stockfish's analysis of the position before and after a move with
- * static board facts (book, forced moves, sacrifices, material loss).
- * Every evaluation here is either raw Stockfish or a sign flip of it.
+ * Combine Stockfish's analysis of the position before and after a move.
+ * Classification is delegated entirely to WintrChess's original classify()
+ * module; this function only prepares FEN/UCI/score data, computes the
+ * app's Lichess-style accuracy metrics, and keeps the UI metadata.
  */
 export function buildMoveReview(move, before, after, context = {}) {
-  const bestLine = before?.lines?.[0];
+  const linesBefore = Array.isArray(before?.lines) ? before.lines : [];
+  const engineBest = before?.bestmove || null;
+  const bestLine =
+    (engineBest && linesBefore.find((line) => line.pvUci?.[0] === engineBest)) || linesBefore[0];
   if (!bestLine) {
     throw new EngineError('Thiếu dữ liệu Stockfish cho thế cờ trước nước đi.', 'ENGINE_EMPTY');
   }
 
-  const bestUci = bestLine.pvUci[0] || null;
+  const bestUci = engineBest || bestLine.pvUci[0] || null;
   const bestSan = bestLine.pvSan[0] || (bestUci ? uciToSan(move.beforeFen, bestUci) : null) || bestUci;
   const isBest = Boolean(bestUci) && move.uci.toLowerCase() === bestUci.toLowerCase();
 
@@ -285,46 +295,51 @@ export function buildMoveReview(move, before, after, context = {}) {
   const evalWhiteAfter = move.color === 'w' ? evalAfter : negateScore(evalAfter);
 
   const topAfter = after.lines?.[0] ?? null;
-  const isCheckmate = after.terminal === 'checkmate' || move.terminalAfter === 'checkmate';
+  const terminalAfter =
+    after.terminal || move.terminalAfter || null;
+  const isCheckmate = terminalAfter === 'checkmate';
   const legalMoveCount = context.legalMoveCount ?? countLegalMoves(move.beforeFen);
-  const isBook = context.isBook ?? isBookPosition(move.afterFen, { ply: move.ply });
   const previousMove = context.previousMove ?? null;
   const isRecapture = context.isRecapture ?? isRecaptureMove(previousMove, move);
-  const previousOpponentEpLoss = context.previousOpponentEpLoss ?? null;
-  const secondBestEval = before.lines[1] ? cloneScore(before.lines[1].score) : null;
+  const lastWinPercentLoss =
+    context.lastWinPercentLoss ?? context.previousOpponentEpLoss ?? null;
 
-  const tactics =
-    isBest && !isCheckmate && legalMoveCount > 1 && !isBook
-      ? analyzeMoveTactics(move.beforeFen, move.uci)
-      : null;
+  // WintrChess decides the move label (original library implementation).
+  const wintr = classifyWithWintrChess({
+    move,
+    beforeLines: linesBefore,
+    afterLines: after.lines ?? [],
+    lastWinPercentLoss,
+    terminalAfter: isCheckmate ? 'checkmate' : terminalAfter === 'draw' ? 'draw' : null,
+    depth: before?.depth ?? bestLine.depth ?? 0,
+    forced: context.legalMoveCount !== undefined ? context.legalMoveCount <= 1 : undefined,
+  });
+  const classification = wintr.classification;
+  const isBook = classification === 'book';
+
+  // Accuracy metrics stay on the existing Lichess-based formula and are not
+  // affected by WintrChess's classification thresholds.
+  const winBeforeMover = winPercent(evalBefore);
+  const winAfterMover = winPercent(evalAfter);
+  const rawWinDrop = Math.max(0, winBeforeMover - winAfterMover);
+  const topNormalized = Boolean(isBest);
+  const winDrop = topNormalized ? 0 : rawWinDrop;
+  const epLoss = winDrop / 100;
+  const accuracy = topNormalized
+    ? 100
+    : Math.round(accuracyFromWinDrop(rawWinDrop) * 10) / 10;
+  const cpLoss = topNormalized
+    ? 0
+    : Math.max(0, Math.round(scoreToCp(evalBefore) - scoreToCp(evalAfter)));
+  const currentWinPercentLoss = rawWinPercentLoss(evalWhiteBefore, evalWhiteAfter, move.color);
 
   let materialLost = context.materialLost ?? 0;
-  const classificationInput = {
-    evalBefore,
-    evalAfter,
-    isBest,
-    legalMoveCount,
-    isBook,
-    isCheckmate,
-    wasInCheck: context.wasInCheck ?? wasInCheck(move.beforeFen),
-    promotion: move.promotion ?? null,
-    ply: move.ply,
-    previousOpponentEpLoss,
-    secondBestEval,
-    tactics,
-    isRecapture,
-    allowsMate: context.allowsMate ?? false,
-  };
-  let verdict = classifyMove({ ...classificationInput, materialLost });
-
-  // Material loss only matters for the Blunder gate (EP loss > 20%); avoid
-  // replaying PVs for every ordinary inaccuracy/mistake.
+  // Informational only (coach card): material swing of a serious error.
   if (
     context.materialLost === undefined &&
     !isBest &&
     !isCheckmate &&
-    verdict.classification !== 'blunder' &&
-    verdict.epLoss > CLASSIFICATION_CONFIG.bands.mistakeMaxEpLoss
+    epLoss > CLASSIFICATION_CONFIG.materialNote.minEpLoss
   ) {
     const previousFen = context.previousFen ?? previousMove?.beforeFen ?? null;
     materialLost = materialLostByMove({
@@ -334,9 +349,6 @@ export function buildMoveReview(move, before, after, context = {}) {
       bestPv: bestLine.pvUci ?? [],
       fenPrevious: previousFen,
     });
-    if (materialLost > 0) {
-      verdict = classifyMove({ ...classificationInput, materialLost });
-    }
   }
 
   const bestReply =
@@ -352,15 +364,21 @@ export function buildMoveReview(move, before, after, context = {}) {
 
   return {
     ...move,
-    classification: verdict.classification,
-    accuracy: verdict.accuracy,
-    winDrop: verdict.winDrop,
-    epLoss: verdict.epLoss,
-    cpLoss: verdict.cpLoss,
-    winBefore: verdict.winBefore,
-    winAfter: verdict.winAfter,
-    epBefore: verdict.epBefore,
-    epAfter: verdict.epAfter,
+    classification,
+    classificationRaw: wintr.raw,
+    classificationEngine: `WintrChess ${WINTR_CHESS_VERSION}`,
+    accuracy,
+    winDrop: Math.round(winDrop * 100) / 100,
+    epLoss: Math.round(epLoss * 10000) / 10000,
+    cpLoss,
+    winBefore: Math.round(winBeforeMover * 100) / 100,
+    winAfter: Math.round(winAfterMover * 100) / 100,
+    epBefore: Math.round((winBeforeMover / 100) * 10000) / 10000,
+    epAfter: Math.round((winAfterMover / 100) * 10000) / 10000,
+    winPercentLoss:
+      currentWinPercentLoss === null ? null : Math.round(currentWinPercentLoss * 1000000) / 1000000,
+    previousOpponentEpLoss:
+      lastWinPercentLoss === null ? null : Math.round(Number(lastWinPercentLoss) * 1000000) / 1000000,
     isBest,
     bestUci,
     bestSan,
@@ -368,16 +386,19 @@ export function buildMoveReview(move, before, after, context = {}) {
     evalAfter,
     evalWhiteBefore,
     evalWhiteAfter,
-    terminalAfter: after.terminal,
+    terminalAfter,
     winnerAfter: after.winner,
-    topLinesBefore: before.lines.map(publicEngineLine),
+    topLinesBefore: linesBefore.map(publicEngineLine),
     topLinesAfter: (after.lines ?? []).map(publicEngineLine),
     bestReply,
     isBook: Boolean(isBook),
     legalMoveCount,
     isRecapture: Boolean(isRecapture),
     materialLost: Math.round((Number(materialLost) || 0) * 100) / 100,
-    isSacrifice: Boolean(tactics?.isSacrifice),
+    isSacrifice: classification === 'brilliant',
+    sacrificeSquares: [],
+    sacrificePoisoned: false,
+    movedToSafety: false,
   };
 }
 
@@ -471,7 +492,12 @@ export async function reviewGame({
   try {
     throwIfAborted(controller.signal);
 
-    const engine = { name: engineName, depth, multipv: 3 };
+    const engine = {
+      name: engineName,
+      depth,
+      multipv: 3,
+      classifier: `WintrChess ${WINTR_CHESS_VERSION}`,
+    };
     if (stats.author) engine.author = stats.author;
     if (stats.nnue) engine.nnue = stats.nnue;
 
@@ -505,6 +531,10 @@ export async function reviewGame({
     const evals = new Array(positions.length).fill(null);
     const reviewedMoves = [];
     let nextMoveIndex = 0;
+    // Repeated positions (repetition, transpositions) share one engine search;
+    // clocks are ignored for identity, exactly like the opening book.
+    const byFen = new Map();
+    const positionKey = (fen) => fen.trim().split(/\s+/).slice(0, 4).join(' ');
 
     for (let start = 0; start < positions.length; start += concurrency) {
       throwIfAborted(controller.signal);
@@ -512,23 +542,38 @@ export async function reviewGame({
       const pending = [];
       for (let index = start; index < end; index += 1) {
         throwIfAborted(controller.signal);
-        const promise = analyzePosition(positions[index], {
-          pool,
-          depth,
-          movetimeMs,
-          signal: controller.signal,
+        const position = positions[index];
+        if (position.terminal) {
+          evals[index] = {
+            fen: position.fen,
+            terminal: position.terminal,
+            winner: position.winner,
+            lines: [],
+          };
+          continue;
+        }
+        const key = positionKey(position.fen);
+        let promise = byFen.get(key);
+        if (!promise) {
+          promise = analyzePosition(position, {
+            pool,
+            depth,
+            movetimeMs,
+            signal: controller.signal,
+          });
+          // Keep a rejection from surfacing before Promise.all receives it.
+          promise.catch(() => {});
+          byFen.set(key, promise);
+        }
+        const assign = promise.then((result) => {
+          evals[index] = result;
         });
-        // Attach a no-op catch so an abort/error mid-launch can never surface
-        // as an unhandled rejection; awaiting `pending` still receives errors.
-        promise.catch(() => {});
-        pending.push(promise);
+        assign.catch(() => {});
+        pending.push(assign);
       }
 
-      const results = await Promise.all(pending);
+      if (pending.length > 0) await Promise.all(pending);
       throwIfAborted(controller.signal);
-      results.forEach((result, offset) => {
-        evals[start + offset] = result;
-      });
 
       while (
         nextMoveIndex < parsed.moves.length &&
@@ -543,7 +588,7 @@ export async function reviewGame({
         const reviewedMove = buildMoveReview(move, evals[index], evals[index + 1], {
           previousMove,
           previousFen: previousMove ? previousMove.beforeFen : null,
-          previousOpponentEpLoss: previousReviewed ? previousReviewed.epLoss : null,
+          lastWinPercentLoss: previousReviewed ? previousReviewed.winPercentLoss : null,
         });
         reviewedMoves.push(reviewedMove);
         nextMoveIndex += 1;

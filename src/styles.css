@@ -361,6 +361,16 @@ code {
   letter-spacing: 0.01em;
 }
 
+.app-foot a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.app-foot a:hover {
+  color: var(--green-strong);
+}
+
 /* ---------- Board ---------- */
 .board-column {
   min-width: 0;
@@ -546,13 +556,15 @@ code {
 }
 
 .board-arrow-line {
-  stroke: rgba(21, 120, 52, 0.58);
-  stroke-width: 27;
+  stroke: rgba(28, 138, 68, 0.5);
+  stroke-width: 18;
   stroke-linecap: round;
 }
 
 .board-arrow-head {
-  fill: rgba(21, 120, 52, 0.66);
+  fill: rgba(28, 138, 68, 0.62);
+  stroke: rgba(28, 138, 68, 0.62);
+  stroke-width: 1.5;
   stroke-linejoin: round;
 }
 
@@ -612,14 +624,37 @@ code {
 }
 
 /* ---------- Eval bar ---------- */
+.eval-bar-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 28px;
+  flex: none;
+  padding: 1px 0;
+}
+
 .eval-bar {
   position: relative;
-  flex: none;
+  flex: 1 1 auto;
+  min-height: 0;
   width: 14px;
   border-radius: 8px;
   overflow: hidden;
   background: #34463b;
   box-shadow: 0 0 0 1px rgba(31, 42, 36, 0.2), 0 4px 10px rgba(31, 42, 36, 0.12);
+}
+
+.eval-bar-value {
+  flex: none;
+  min-width: 26px;
+  text-align: center;
+  font-size: 9.5px;
+  font-weight: 900;
+  line-height: 1.15;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .eval-bar-white {
@@ -2286,15 +2321,15 @@ code {
 
 .board-arrow-line {
   fill: none;
-  stroke: rgba(30, 145, 72, 0.5);
-  stroke-width: 19;
+  stroke: rgba(28, 138, 68, 0.5);
+  stroke-width: 18;
   stroke-linecap: round;
 }
 
 .board-arrow-head {
-  fill: rgba(30, 145, 72, 0.64);
-  stroke: rgba(30, 145, 72, 0.64);
-  stroke-width: 2;
+  fill: rgba(28, 138, 68, 0.62);
+  stroke: rgba(28, 138, 68, 0.62);
+  stroke-width: 1.5;
   stroke-linejoin: round;
 }
 
@@ -2351,15 +2386,15 @@ code {
 .board-mark {
   position: absolute;
   z-index: 8;
-  width: clamp(18px, 3.7cqw, 25px);
-  height: clamp(18px, 3.7cqw, 25px);
+  width: clamp(17px, 3.1cqw, 21px);
+  height: clamp(17px, 3.1cqw, 21px);
   display: grid;
   place-items: center;
   border-radius: 50%;
   background: var(--cls, #64748b);
   color: #fff;
-  transform: translate(-100%, -100%);
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.92), 0 2px 6px rgba(15, 26, 18, 0.34);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.94), 0 2px 6px rgba(15, 26, 18, 0.3);
   pointer-events: none;
   animation: boardMarkIn 170ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
@@ -2372,11 +2407,11 @@ code {
 @keyframes boardMarkIn {
   from {
     opacity: 0;
-    transform: translate(-100%, -100%) scale(0.72);
+    transform: translate(-50%, -50%) scale(0.72);
   }
   to {
     opacity: 1;
-    transform: translate(-100%, -100%) scale(1);
+    transform: translate(-50%, -50%) scale(1);
   }
 }
 

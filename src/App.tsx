@@ -212,7 +212,12 @@ export default function App() {
       </main>
 
       <footer className="app-foot">
-        Stockfish · Staunty (CC BY-NC-SA 4.0) · Nunito (OFL)
+        Stockfish · WintrChess (AGPL-3.0) · Staunty (CC BY-NC-SA 4.0) · Nunito (OFL) ·{
+          ' '
+        }
+        <a href="https://github.com/minhmoi07/chess" target="_blank" rel="noreferrer noopener">
+          Mã nguồn
+        </a>
       </footer>
 
       {settingsOpen && (

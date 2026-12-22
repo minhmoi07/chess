@@ -44,6 +44,7 @@ export interface ReviewEngineInfo {
   multipv: number;
   author?: string;
   nnue?: string;
+  classifier?: string;
 }
 
 export interface ReviewStartData {

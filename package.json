@@ -2,6 +2,7 @@
   "name": "co-vua-hoc",
   "version": "1.0.0",
   "private": true,
+  "license": "AGPL-3.0-only",
   "type": "module",
   "description": "Học cờ vua cùng Stockfish và AI huấn luyện viên chạy hoàn toàn trong trình duyệt.",
   "engines": {
@@ -26,6 +27,7 @@
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "wintrchess": "1.2.12",
     "ws": "^8.18.0"
   },
   "devDependencies": {

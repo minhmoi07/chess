@@ -22,6 +22,7 @@ export function parseInfoLine(line) {
     seldepth: null,
     multipv: 1,
     score: null,
+    wdl: null,
     nodes: null,
     nps: null,
     hashfull: null,
@@ -68,6 +69,17 @@ export function parseInfoLine(line) {
         }
         break;
       }
+      case 'wdl': {
+        const win = toInt(tokens[i + 1]);
+        const draw = toInt(tokens[i + 2]);
+        const loss = toInt(tokens[i + 3]);
+        if (win !== null && draw !== null && loss !== null && win >= 0 && draw >= 0 && loss >= 0) {
+          const total = win + draw + loss;
+          if (total > 0) info.wdl = { win, draw, loss };
+        }
+        i += 4;
+        break;
+      }
       case 'nodes':
         info.nodes = toInt(tokens[i + 1]);
         i += 2;
@@ -107,6 +119,7 @@ export function toEngineLine(info) {
     multipv: info.multipv || 1,
     depth: info.depth ?? 0,
     score: { type: info.score.type, value: info.score.value },
+    ...(info.wdl ? { wdl: { win: info.wdl.win, draw: info.wdl.draw, loss: info.wdl.loss } } : {}),
     pvUci: info.pv.filter((move) => /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move)),
     pvSan: [],
     nodes: info.nodes ?? null,

@@ -65,9 +65,12 @@ export const PLAY_LEVELS = Object.freeze({
 });
 
 export function reviewMovetimeForDepth(depth) {
-  if (depth <= 10) return 500;
-  if (depth <= 12) return 800;
-  if (depth <= 14) return 1200;
-  if (depth <= 16) return 1800;
-  return 2600;
+  // Movetime is a safety ceiling so a search still reaches the requested depth
+  // on the 2-core/4-core VPS targets; Stockfish stops as soon as depth is hit.
+  if (depth <= 10) return 700;
+  if (depth <= 12) return 1100;
+  if (depth <= 14) return 1700;
+  if (depth <= 16) return 2800;
+  if (depth <= 18) return 4500;
+  return 6500;
 }

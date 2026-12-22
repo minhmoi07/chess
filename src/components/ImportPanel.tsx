@@ -20,6 +20,7 @@ const DEPTH_OPTIONS = [
   { depth: 12, label: 'Nhanh' },
   { depth: 14, label: 'Cân bằng' },
   { depth: 16, label: 'Kỹ' },
+  { depth: 18, label: 'Chuyên sâu' },
 ];
 
 export function ImportPanel({

@@ -105,13 +105,13 @@ function buildArrowGeometry(arrow: BoardArrow, orientation: Orientation): ArrowG
 
   // Leave a little room around the origin piece and stop just short of the
   // destination centre so the arrowhead stays clear of the piece.
-  const tailX = start.x + ux * 10;
-  const tailY = start.y + uy * 10;
-  const tipX = end.x - ux * 14;
-  const tipY = end.y - uy * 14;
+  const tailX = start.x + ux * 12;
+  const tailY = start.y + uy * 12;
+  const tipX = end.x - ux * 12;
+  const tipY = end.y - uy * 12;
 
   // Gentle bow to the side; clamped so long arrows stay on the board.
-  const bow = Math.min(46, Math.max(16, length * 0.13));
+  const bow = Math.min(42, Math.max(12, length * 0.11));
   const midX = (tailX + tipX) / 2;
   const midY = (tailY + tipY) / 2;
   const controlX = Math.max(20, Math.min(780, midX + perpX * bow));
@@ -594,6 +594,14 @@ export function ChessBoard({
     ? buildArrowGeometry(shownArrow.arrow, shownArrow.orientation)
     : null;
   const markCoords = mark && lastMove ? displayCoords(lastMove.to, orientation) : null;
+  // Badge sits on the least-obstructive corner of the destination square and
+  // flips inward on board edges so it never clips or covers the piece centre.
+  const markAnchor = markCoords
+    ? {
+        x: markCoords.col === 7 ? markCoords.col * 12.5 : (markCoords.col + 1) * 12.5,
+        y: markCoords.row === 0 ? (markCoords.row + 1) * 12.5 : markCoords.row * 12.5,
+      }
+    : null;
 
   return (
     <div
@@ -703,12 +711,12 @@ export function ChessBoard({
         </svg>
       )}
 
-      {mark && markCoords && (
+      {mark && markAnchor && (
         <div
           className={`board-mark mark-${mark}`}
           style={{
-            left: `calc(${(markCoords.col + 1) * 12.5}% - 5px)`,
-            top: `calc(${(markCoords.row + 1) * 12.5}% - 5px)`,
+            left: `${markAnchor.x}%`,
+            top: `${markAnchor.y}%`,
           }}
           title={`${CLASSIFICATION_LABELS[mark]} — ${CLASSIFICATION_DESCRIPTIONS[mark]}`}
           aria-label={CLASSIFICATION_LABELS[mark]}
@@ -762,14 +770,19 @@ export function EvalBar({
 }) {
   const percent = Math.max(0, Math.min(100, whiteWinPercent(score)));
   return (
-    <div
-      className="eval-bar"
-      title={`Đánh giá Stockfish: ${formatEval(score)} (góc nhìn Trắng)`}
-      aria-label={`Đánh giá Stockfish ${formatEval(score)}`}
-      role="img"
-    >
-      <div className={`eval-bar-white orient-${orientation}`} style={{ height: `${percent}%` }} />
-      <span className="eval-bar-tick" aria-hidden="true" />
+    <div className="eval-bar-wrap">
+      <div
+        className="eval-bar"
+        title={`Đánh giá Stockfish: ${formatEval(score)} (góc nhìn Trắng)`}
+        aria-label={`Đánh giá Stockfish ${formatEval(score)}`}
+        role="img"
+      >
+        <div className={`eval-bar-white orient-${orientation}`} style={{ height: `${percent}%` }} />
+        <span className="eval-bar-tick" aria-hidden="true" />
+      </div>
+      <span className="eval-bar-value" aria-hidden="true">
+        {formatEval(score)}
+      </span>
     </div>
   );
 }

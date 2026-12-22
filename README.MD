@@ -2,7 +2,7 @@
 
 Công cụ học cờ vua tự triển khai trên VPS: chơi với Stockfish, tự động phân tích toàn bộ ván đấu khi kết thúc (hoặc dán / tải lên PGN), rồi để AI giải thích nước đi bằng tiếng Việt dựa **hoàn toàn** trên số liệu của Stockfish.
 
-- **Stockfish quyết định tất cả**: điểm số, nước tốt nhất, biến chính, phân loại nước đi (11 nhãn), độ chính xác và biểu đồ đánh giá đều do Stockfish 19 tính trên máy chủ. AI chỉ diễn giải dữ liệu đó, không được phép đổi nhãn hay tự đánh giá lại.
+- **Stockfish 19 + WintrChess + Accuracy Lichess**: Stockfish 19 tính điểm, nước tốt nhất, biến chính, WDL; thư viện **WintrChess 1.2.12** quyết định nhãn phân loại nước đi; Accuracy và biểu đồ dùng công thức Lichess. AI chỉ diễn giải dữ liệu đó, không được phép đổi nhãn hay tự đánh giá lại.
 - **AI gọi trực tiếp từ trình duyệt**: endpoint, model ID và API key (nếu có) chỉ nằm trong `localStorage` của máy bạn. Server chỉ chạy Stockfish, không có API trung chuyển LLM và không bao giờ thấy API key.
 - **Giao diện tiếng Việt, gọn nhẹ**: phông Nunito, bộ quân Staunty, bảng phân tích chuyên nghiệp, có biểu đồ đánh giá, mũi tên gợi ý, hiệu ứng trượt quân và bố cục tốt trên máy tính lẫn điện thoại.
 
@@ -11,7 +11,7 @@ Công cụ học cờ vua tự triển khai trên VPS: chơi với Stockfish, t�
 - **Chơi với Stockfish**: 6 cấp độ cố định (Mới chơi → Rất mạnh), chọn cầm Trắng / Đen / Ngẫu nhiên, kéo thả hoặc bấm chọn quân, phong cấp, lật bàn cờ, xin thua. Ván kết thúc (chiếu hết, hòa, đầu hàng…) sẽ tự động chuyển sang phần Phân tích.
 - **Phân tích ván đấu chuyên sâu**:
   - Phân tích từng thế cờ bằng Stockfish 19, MultiPV 3, có thể chọn độ sâu 12 / 14 / 16; kết quả hiện dần theo tiến độ và có thể hủy giữa chừng.
-  - **11 nhãn nước đi** với bộ biểu tượng SVG Lucide và hệ màu thống nhất trên bàn cờ, danh sách nước, bảng thống kê, tooltip và thẻ chi tiết: `Đỉnh cao` (Brilliant), `Tuyệt vời` (Great), `Tốt nhất` (Best), `Xuất sắc` (Excellent), `Tốt` (Good), `Lý thuyết` (Book), `Bắt buộc` (Forced), `Không chính xác` (Inaccuracy), `Sai lầm` (Mistake), `Bỏ lỡ` (Miss), `Sai nghiêm trọng` (Blunder).
+  - **11 nhãn nước đi do WintrChess quyết định** với bộ biểu tượng SVG Lucide và hệ màu thống nhất trên bàn cờ, danh sách nước, bảng thống kê, tooltip và thẻ chi tiết: `Đỉnh cao` (Brilliant), `Tuyệt vời` (Great), `Tốt nhất` (Best), `Xuất sắc` (Excellent), `Tốt` (Good), `Lý thuyết` (Book), `Bắt buộc` (Forced), `Không chính xác` (Inaccuracy), `Sai lầm` (Mistake), `Bỏ lỡ` (Miss), `Sai nghiêm trọng` (Blunder).
   - **Bảng tổng kết hai bên**: độ chính xác Trắng / Đen kèm phân rã thành phần (trung bình có trọng số theo biến động và trung bình điều hòa), bảng đếm đủ 11 nhãn cho từng bên, khoảnh khắc đáng chú ý nhất.
   - **Biểu đồ đánh giá tương tác**: đường xác suất thắng của Trắng theo từng nước, rê chuột xem tooltip (nước đi, nhãn, điểm), bấm hoặc dùng phím `←` `→` `Home` `End` để đồng bộ bàn cờ. Có thể chọn lựa chọn ẩn/hiện mũi tên gợi ý.
   - **Mũi tên gợi ý của Stockfish**: mũi tên cong màu xanh trong mờ, đầu nhọn cân đối, tự tính đúng tọa độ khi lật bàn, có hiệu ứng xuất hiện/biến mất và không chồng mũi tên cũ.
@@ -209,34 +209,27 @@ sudo journalctl -u co-vua-hoc -b | grep 'URL công khai'
 ### 1. Tích hợp Stockfish 19
 
 - Server chạy binary chính thức Stockfish 19 (`id name Stockfish 19`, NNUE `nn-1a298aa575a0.nnue` khi cài bằng `npm run install:engine`).
-- Mỗi worker gửi `uci`, đọc `id name`, `id author`, các dòng `option name ...`, `info string NNUE evaluation using ...`, rồi cấu hình `Threads`, `Hash`, `MultiPV`, `Skill Level`.
+- Mỗi worker gửi `uci`, đọc `id name`, `id author`, các dòng `option name ...`, `info string NNUE evaluation using ...`, rồi cấu hình `Threads`, `Hash`, `MultiPV`, `Skill Level`, `UCI_ShowWDL true`.
+- Parser UCI đọc `score cp/mate` (bỏ qua `lowerbound`/`upperbound`), `wdl` (win/draw/loss trên 1000), `depth`, `multipv`, `nodes`, `nps`, `pv`; dòng `info string` không bao giờ bị nhầm thành điểm. Khi kết thúc, dòng của `bestmove` luôn được đưa lên MultiPV 1 và đánh số lại liên tục; dòng nông hơn đến muộn không ghi đè dòng sâu hơn.
 - **Điểm luôn được chuẩn hóa theo góc nhìn bên đi trước (side-to-move)**: `+` = tốt cho bên sắp đi. Khi ghép hai thế cờ trước/sau một nước, điểm sau được đảo dấu để cùng góc nhìn người vừa đi (`evalBefore`, `evalAfter`), rồi đảo tiếp nếu cần để ra góc nhìn Trắng (`evalWhiteBefore`, `evalWhiteAfter`). UI, thanh đánh giá và biểu đồ chỉ dùng điểm góc nhìn Trắng.
 - Mỗi thế cờ lấy tối đa 3 biến (MultiPV 3), mỗi biến gồm `score` (`cp` hoặc `mate`), `depth`, `pvUci` và `pvSan` (chuyển hợp lệ bằng chess.js, dừng an toàn nếu gặp nước không hợp lệ).
 - Watchdog theo `movetimeMs + ENGINE_TIMEOUT_EXTRA_MS`; khi timeout hoặc hủy sẽ gửi `stop`, chờ ngắn rồi kill worker nếu cần và tự khởi động lại worker đó. Không dùng kết quả dở dang làm kết quả cuối.
-- **Cache LRU** (`PositionCache`) khóa theo `engine name | author | nnue | threads | hash` + `FEN + depth + movetimeMs + multipv + skill`. Cache bị xóa khi khởi tạo lại engine, trả bản sao phòng thủ (clone) để client không thể sửa dữ liệu cache, và bị tắt cho nước đi chơi (`cache: false`) để trận đấu không bị lặp lại cùng một nước máy.
-- Khi review, các thế cờ được phân tích theo lô tối đa 2 request song song (theo số worker), nhưng nước đi vẫn được phát và phân loại đúng thứ tự ván cờ. Lỗi/hủy sẽ hủy toàn bộ lô và không gửi summary giả.
+- **Cache LRU** (`PositionCache`) khóa theo `engine name | author | nnue | threads | hash | wdl` + `FEN + depth + movetimeMs + multipv + skill`. Cache bị xóa khi khởi tạo lại engine, trả bản sao phòng thủ (clone) để client không thể sửa dữ liệu cache, và bị tắt cho nước đi chơi (`cache: false`) để trận đấu không bị lặp lại cùng một nước máy.
+- Khi review, các thế cờ được phân tích theo lô tối đa 2 request song song (theo số worker), nhưng nước đi vẫn được phát và phân loại đúng thứ tự ván cờ. Thế cờ lặp lại (lặp thế, chuyển vị, bỏ qua đồng hồ) chỉ gửi Stockfish một lần. Lỗi/hủy sẽ hủy toàn bộ lô và không gửi summary giả.
+- `movetime` chỉ là trần an toàn theo độ sâu (`12 → 1.1s`, `14 → 1.7s`, `16 → 2.8s`, `18 → 4.5s`); Stockfish dừng ngay khi đạt độ sâu yêu cầu.
 
-### 2. 11 nhãn nước đi
+### 2. Phân loại nước đi bằng WintrChess (`wintrchess/classify`)
 
-Mọi ngưỡng nằm tập trung trong `CLASSIFICATION_CONFIG` (`server/review/classify.js`). Mỗi nước chỉ nhận **một nhãn** theo thứ tự ưu tiên:
+Toàn bộ nhãn nước đi do **thuật toán WintrChess gốc** quyết định, không còn dùng bộ phân loại tự viết cũ. Phần tích hợp nằm ở `server/review/wintrchess.js`; file này chỉ chuyển đổi dữ liệu Stockfish/UCI (FEN, nước UCI, MultiPV, điểm White POV) sang `ClassifyOptions` của thư viện rồi ánh xạ tên nhãn sang nhãn tiếng Việt của ứng dụng, **không viết lại hay đơn giản hóa logic phân loại**.
 
-1. Chiếu hết → `best` (Tốt nhất).
-2. Chỉ có 1 nước hợp lệ → `forced` (Bắt buộc).
-3. Thế cờ sau nước đi nằm trong sách khai cuộc (và nước đi hợp lý: là nước số 1 hoặc mất ≤ 5% Expected Points) → `book` (Lý thuyết).
-4. Nước đi trùng nước số 1 của Stockfish → `brilliant` / `great` / `best` tùy điều kiện bên dưới.
-5. Các nước còn lại dựa trên **Expected Points loss** (`epLoss = (winBefore − winAfter)/100`, làm tròn 4 chữ số):
-   - `≤ 0.02` → `excellent` (Xuất sắc)
-   - `≤ 0.05` → `good` (Tốt)
-   - `> 0.20` và (làm mất quân ≥ 1 tốt **hoặc** để đối thủ có chiếu hết) → `blunder` (Sai nghiêm trọng)
-   - `≥ 0.10`, đồng thời nước trước của đối thủ là lỗi (`previousOpponentEpLoss ≥ 0.10`), trước đó bên đi có cơ hội thắng (`epBefore ≥ 0.75`) và sau nước đi không còn ưu thế (`epAfter ≤ 0.55`) → `miss` (Bỏ lỡ)
-   - `≤ 0.10` → `inaccuracy` (Không chính xác)
-   - còn lại → `mistake` (Sai lầm)
-
-**Đỉnh cao (Brilliant)** không bao giờ được suy ra chỉ từ việc "là nước số 1". Nước đi phải là nước số 1 của Stockfish, không phải chiếu hết, không rơi vào thế đã thắng sẵn (nước tốt thứ hai cũng đã thắng ≥ +7.00 hoặc chiếu hết), không đi ra khỏi thế bị chiếu, không phong cấp Hậu, không phải bắt lại quân đơn giản, không phải nước khai cuộc (ply < 7), không phải trừng phạt lỗi đối thủ (`previousOpponentEpLoss < 0.10`), vẫn giữ lợi thế rõ rệt (`cpAfter > 0`, `epAfter ≥ 0.60`) và phải là **hy sinh quân thực sự** theo phân tích tĩnh (`tactics.js`): mất ròng ≥ 2 tốt, hoặc ≥ 1 tốt nếu buộc chiếu hết. Đổi quân ngang giá (ví dụ tượng lấy mã rồi bị tốt bắt lại) không tính là hy sinh.
-
-**Tuyệt vời (Great)** cũng là nước số 1 nhưng phải là nước mang tính quyết định: không đã thắng sẵn, không đi ra khỏi thế bị chiếu, không ăn quân miễn phí, không bắt lại quân đơn giản, không phong cấp Hậu, không bị mất ưu thế, và nước tốt thứ hai của Stockfish kém hơn ít nhất **10% Expected Points** (`epBefore − epSecond ≥ 0.10`). Nếu không đủ bằng chứng, nước số 1 chỉ là `best` (Tốt nhất).
-
-**Lý thuyết (Book)** dùng bộ dữ liệu khai cuộc CC0 `lichess-org/chess-openings` đóng gói sẵn trong `server/review/openings.json` (7.717 thế cờ, tối đa 20 nước rưỡi, bỏ qua đồng hồ khi so khớp). Chỉ các nước hợp lý mới được gắn `book`; một dòng bẫy nằm trong sách nhưng làm mất thế vẫn bị phân loại bình thường.
+- **Nguồn & phiên bản:** npm `wintrchess@1.2.12`, module `wintrchess/classify`, từ repository [WintrCat/wintrchess-lib](https://github.com/WintrCat/wintrchess-lib) (commit `6b434a463e94579b751127ef55e8d2831d511911`). Website [WintrCat/wintrchess](https://github.com/WintrCat/wintrchess) (commit `d145b20968955ca955cafe3fc3b51305f3bf41f9`) cũng được đọc để so sánh.
+- **Vì sao chọn thư viện thay vì mã website:** website đang dùng thuật toán cũ hơn (GPL-3.0, chưa có nhãn `miss`, chưa có bộ kiểm thử classifier); thư viện mới hơn (AGPL-3.0-only) có đầy đủ `miss`, `critical` (Great), `okay` (Good), `theory` (Book), bộ kiểm thử mẫu và phần đánh giá quân bị treo/trao đổi dùng SEE + `chessops` có xét nước bị ghim, tia X, bắt lại quân, quân bị vây bắt và nước bắt "thuốc độc". Thư viện được tích hợp nguyên bản qua dependency npm.
+- **Giấy phép:** `wintrchess` là AGPL-3.0-only nên dự án được phát hành theo `LICENSE` AGPL-3.0-only; mã nguồn tương ứng công khai tại https://github.com/minhmoi07/chess (liên kết ở chân trang). `chessops` là GPL-3.0-or-later, tương thích AGPLv3. Chi tiết ở `THIRD_PARTY_NOTICES.md`.
+- **Chuẩn hóa dữ liệu:** điểm Stockfish (vốn theo bên đi) được đổi sang góc nhìn Trắng cho cả hai thế cờ trước/sau; PV UCI được dựng thành chuỗi `ContextualMove` của `chessops`; MultiPV giữ `index` 1-based và `depth`; mate score giữ nguyên dạng `mate`.
+- **Hai điểm tương thích nhỏ ở lớp adapter:** (1) WintrChess website kiểm tra `forced` trên thế cờ **trước** nước đi, còn thư viện 1.2.12 kiểm tra sau nước đi, nên adapter dùng chính `hasLegalMoveCount()` của thư viện trên thế cờ trước và loại nhánh `forced` nội bộ; (2) chiếu hết và thế cờ hết nước đi (hòa) không có biến Stockfish kế tiếp nên adapter xử lý checkmate = `best`, hòa = evaluation 0 trước khi gọi `classify()`. Không có ngưỡng mới nào được thêm.
+- **Ánh xạ nhãn:** `brilliant → brilliant`, `critical → great` (Tuyệt vời), `best → best`, `excellent → excellent`, `okay → good` (Tốt), `inaccuracy → inaccuracy`, `mistake → mistake`, `blunder → blunder`, `miss → miss`, `theory → book` (Lý thuyết), `forced → forced`. Nhãn `risky` có trong kiểu dữ liệu của thư viện nhưng hàm `classify()` hiện không bao giờ trả về; nếu tương lai có sẽ báo lỗi rõ thay vì tự gán nhãn giả.
+- **Brilliant/Great/Book/Forced:** giữ nguyên toàn bộ quy tắc gốc của WintrChess (hy sinh quân, quân bị tấn công theo SEE có xét ghim/bắt lại/tia X, giá trị vật chất, quân bị vây bắt, không phải nước đưa quân vào an toàn, không phải nước đã thắng sẵn, xử lý chiếu hết/bắt buộc/khai cuộc). Không thêm ngưỡng riêng để ép giống Chess.com.
+- **Nhãn `Tricky`:** không có trong WintrChess nên không được tạo ra; UI vẫn hiển thị 11 nhãn hiện có và không gán nhãn giả.
 
 ### 3. Công thức xác suất thắng, Expected Points & độ chính xác
 
@@ -250,12 +243,12 @@ Mọi ngưỡng nằm tập trung trong `CLASSIFICATION_CONFIG` (`server/review/
   - Nước làm tăng xác suất thắng cũng được tính là 100.
 - **Độ chính xác cả ván** (theo từng bên, làm tròn số nguyên):
   - Cửa sổ biến động có kích thước `clamp(floor(n/10), 2, 8)` trên chuỗi xác suất thắng của Trắng; mỗi cửa sổ có trọng số là độ lệch chuẩn được kẹp trong `[0.5, 12]`. Chuỗi cửa sổ được bổ sung các bản sao của cửa sổ đầu (tối đa `max(0, w − 2)` bản) trước khi trượt.
-  - Mỗi bên có: trung bình có trọng số theo biến động (`weighted`) và trung bình điều hòa của độ chính xác từng nước (`harmonic`, sàn 1 để tránh chia 0).
+  - Mỗi bên có: trung bình có trọng số theo biến động (`weighted`) và trung bình điều hòa của độ chính xác từng nước (`harmonic`; đúng như Lichess, một nước 0% làm trung bình điều hòa bằng 0).
   - Độ chính xác ván = `(weighted + harmonic) / 2`. Cách này trừng phạt các nước rất tệ mạnh hơn trung bình cộng thường, và ổn định khi tính lại trên cùng dữ liệu.
   - Nếu thiếu evaluation của bất kỳ nước nào, độ chính xác trả về `null` thay vì bịa số.
 - **Lưu ý trung thực**: các công thức trên lấy cảm hứng từ mô hình công khai của Lichess (đã nghiên cứu ý tưởng, không sao chép mã nguồn GPL/AGPL). Chúng **không phải** mô hình độc quyền của Chess.com và ứng dụng **không tuyên bố đạt độ chính xác hay nhãn giống hệt Chess.com**. Kết quả có thể khác biệt theo độ sâu, phần cứng, phiên bản Stockfish và ngưỡng phân loại.
 
-### 4. Chẩn đoán ván hồi quy
+### 4. Chẩn đoán ván hồi quy & so sánh thuật toán cũ
 
 Ván hồi quy dùng trong bộ test tích hợp:
 
@@ -263,14 +256,19 @@ Ván hồi quy dùng trong bộ test tích hợp:
 1. e4 e5 2. Nf3 Nc6 3. Bc4 Nh6 4. d3 Be7 5. Bxh6 gxh6 *
 ```
 
-Kết quả chẩn đoán bằng Stockfish 19 thật (test `tests/engine.test.js`, độ sâu 12, không hardcode theo tên nước):
+Kết quả chạy trên cùng dữ liệu Stockfish 19 (độ sâu 12–14, test `tests/engine.test.js`):
 
-- Ở thế cờ trước `4...Be7`, Stockfish 19 chọn **`4...d6`** là nước số 1, không phải `Be7`. `4...Be7` là nước gần tốt nhất (mức giảm Expected Points nằm trong ngưỡng ≤ 2%) nên nhãn đúng là **Xuất sắc**, không phải Tốt nhất; mũi tên gợi ý chỉ vào `d6`.
-- Điểm trước/sau nước `4...Be7` đều âm theo góc nhìn Đen (bên đi) và dương theo góc nhìn Trắng với đúng phép đảo dấu. Test khóa cả hai chiều để chống lỗi đảo góc nhìn Trắng/Đen.
-- `5.Bxh6 gxh6` là đổi tượng lấy mã ngang giá (bị tốt bắt lại), không phải hy sinh ròng, nên `5.Bxh6` là **Tốt nhất** chứ không phải Đỉnh cao; ván này không có nhãn Brilliant giả.
-- Khoảnh khắc đáng chú ý nhất được tổng kết là nước thứ 6 (ply 6, `3...Nh6`), nước đi rời khỏi lý thuyết khai cuộc và là lỗi rõ rệt nhất của Đen.
+| Nước | Thuật toán cũ (đã xóa) | WintrChess 1.2.12 | Ghi chú |
+| --- | --- | --- | --- |
+| `1.e4` … `3.Bc4` | `book` | `theory` → **Book** | Cùng khái niệm, đổi tên nhãn |
+| `3...Nh6` | `inaccuracy` | `inaccuracy` / tốt hơn tùy độ sâu | Ngoài sách khai cuộc, là nước yếu nhất của Đen |
+| `4.d3` | `good` | `excellent` | Ngưỡng Win% của WintrChess khác bản cũ |
+| `4...Be7` | `excellent` | `best` hoặc `excellent` | Stockfish 19 vẫn chọn `4...d6`; `Be7` mất ~0.6–1.8% Win% nên nằm sát ngưỡng Best `< 1%` của WintrChess; không hardcode `Be7` thành Best |
+| `5.Bxh6` | `best` (không Brilliant) | `best` (không Brilliant) | Đổi tượng lấy mã ngang giá, không phải hy sinh |
 
-Nguyên nhân gốc của các lỗi trước đây không nằm ở riêng ván cờ này mà ở hệ phân tích cũ: chỉ có 6 nhãn dựa trên chênh lệch centipawn thô và trung bình cộng độ chính xác, thiếu ngữ cảnh chiến thuật/khai cuộc, chưa chuẩn hóa nước số 1, chưa có cache khóa theo phiên bản/NNUE và dễ nhạy cảm với lệch pha điểm giữa hai lần tìm kiếm. Bộ phân tích mới xử lý các nguyên nhân đó bằng mô hình Expected Points, phân tích chiến thuật tĩnh, sách khai cuộc, cache có định danh engine và bộ test hồi quy chạy trên Stockfish thật.
+- Điểm trước/sau `4...Be7` vẫn được kiểm tra hai chiều: âm theo góc nhìn Đen (bên đi), dương theo góc nhìn Trắng; không đảo dấu.
+- Ván hồi quy không có Brilliant giả và không có Blunder.
+- **Khác biệt đáng chú ý với ván Opera:** nước `16.Qb8+` (hy sinh Hậu buộc chiếu hết) được thuật toán cũ và website WintrChess xếp `brilliant`, nhưng thư viện `wintrchess@1.2.12` xếp `best` vì `isMoveImportant()` từ chối mọi nước mà thế cờ **sau khi đi** đã thắng ≥ 93% (bao gồm mate score). Đây là quy tắc gốc của phiên bản thư viện đang dùng, không bị sửa để giống Chess.com; test `tests/engine.test.js` ghi nhận rõ hiện tượng này. Ngược lại, ván Legall `5.Nxe5` (hy sinh Hậu thực sự) được WintrChess nhận đúng là `brilliant`, trong khi thuật toán cũ chỉ cho `great`.
 
 ## Kiểm thử
 
@@ -278,17 +276,18 @@ Nguyên nhân gốc của các lỗi trước đây không nằm ở riêng ván
 npm test
 ```
 
-Bộ test Vitest gồm 7 tệp:
+Bộ test Vitest gồm 8 tệp:
 
-- `tests/classify.test.js`: công thức win%, Expected Points, độ chính xác từng nước và cả ván, thứ tự ưu tiên 11 nhãn, các cổng Brilliant/Great/Miss/Blunder/Book/Forced, vị trí đã thắng/thua hoàn toàn, mate.
+- `tests/classify.test.js`: công thức win%, WDL, Expected Points, độ chính xác từng nước và cả ván (Lichess), kiểm tra cấu hình accuracy-only.
 - `tests/review.test.js`: đọc PGN (chiếu hết, hòa, `SetUp`/`FEN`, lỗi tiếng Việt), chuyển UCI→SAN (nhập thành, bắt tốt qua đường, phong cấp), ghép điểm trước/sau, đảo góc nhìn Đen, terminal, tóm tắt 11 nhãn và accuracy, `reviewGame` với pool giả, hủy giữa chừng.
-- `tests/engine.test.js` (tích hợp Stockfish 19 thật, tự bỏ qua nếu chưa có `engine/stockfish`): metadata UCI/NNUE, MultiPV, tính hợp lệ của PV, không đảo dấu điểm, cache & clone phòng thủ, abort/timeout & phục hồi, ván hồi quy, ván Opera `16.Qb8+` là Đỉnh cao thật, sai lầm để mất Hậu là Blunder thật.
-- `tests/tactics.test.js`: nhận diện hy sinh quân, đổi quân ngang giá, bắt quân miễn phí, bắt lại quân, mất quân theo biến.
-- `tests/book-cache.test.js`: sách khai cuộc CC0, bỏ qua đồng hồ, giới hạn ply, cache LRU.
+- `tests/engine.test.js` (tích hợp Stockfish 19 thật, tự bỏ qua nếu chưa có `engine/stockfish`): metadata UCI/NNUE/WDL, MultiPV, tính hợp lệ của PV, không đảo dấu điểm, cache & clone phòng thủ, abort/timeout & phục hồi, ván hồi quy `Be7`, ghi nhận khác biệt Opera `16.Qb8+`, Brilliant thật Legall `5.Nxe5`, ván chiếu hết thường không sinh Brilliant giả, sai lầm để mất Hậu là Blunder thật.
+- `tests/tactics.test.js`: ước lượng thiệt hại quân (chỉ hiển thị trên thẻ huấn luyện viên, không dùng để phân loại), mất quân theo biến, bắt lại trượt, đầu vào lỗi.
+- `tests/wintrchess.test.js`: adapter WintrChess — phiên bản, ánh xạ nhãn, đổi điểm White POV cho hai bên, chuyển PV UCI nhập thành thành ContextualMove, Forced trước nước đi, chiếu hết, khai cuộc, Miss/Mistake và hòa terminal.
+- `tests/book-cache.test.js`: sách khai cuộc CC0 và cache LRU của engine (không còn dùng để gán nhãn Book; Book do WintrChess quyết định).
 - `tests/uci.test.js`: parser UCI (`info`, `score cp/mate`, `pv`, `multipv`, `bestmove`, option, timeout).
 - `tests/coach.test.js`: prompt AI chỉ diễn giải dữ liệu Stockfish, không đổi nhãn; định dạng điểm/độ chính xác; endpoint/model.
 
-Trong quá trình phát triển đã kiểm thử trình duyệt bằng Playwright (không kèm dependency Playwright trong repo): đồng bộ bảng–biểu đồ–bàn cờ, biểu tượng/mũi tên khi lật bàn, hiệu ứng trượt quân cho nhập thành/ăn quân/bắt tốt qua đường/phong cấp theo cả hai chiều, điều hướng nhanh, cài đặt bàn cờ, reduced-motion, giao diện desktop/mobile và WebSocket end-to-end với Stockfish thật.
+Trong quá trình phát triển đã kiểm thử trình duyệt thật bằng Chromium headless qua Chrome DevTools Protocol (không kèm dependency Playwright trong repo): nhập PGN và phân tích end-to-end với Stockfish 19, đồng bộ bàn cờ–danh sách nước–biểu đồ, chụp ảnh giao diện desktop, kiểm tra mũi tên và badge phân loại. Logic nhập thành/ăn quân/bắt tốt qua đường/phong cấp được kiểm thử bằng unit test và mô phỏng diff bàn cờ.
 
 Giới hạn đã biết:
 
@@ -319,9 +318,10 @@ server/
   config.js             biến môi trường, 6 cấp độ chơi, giới hạn
   engine/pool.js        pool Stockfish, hàng đợi ưu tiên, cache, hủy/timeout, tự hồi sinh
   engine/uci.js         đọc/ghi giao thức UCI, option & NNUE metadata
-  review/classify.js    11 nhãn, ngưỡng tập trung, công thức EP/accuracy (chỉ từ Stockfish)
+  review/wintrchess.js   adapter gọi trực tiếp wintrchess/classify (AGPL-3.0-only)
+  review/classify.js     công thức win%/EP/Accuracy Lichess (không phân loại nước đi)
+  review/tactics.js      ước lượng thiệt hại quân cho thẻ huấn luyện viên
   review/review.js      đọc PGN, phân tích theo lô, ghép điểm trước/sau, tổng kết
-  review/tactics.js     phân tích chiến thuật tĩnh (hy sinh, bắt quân miễn phí, mất quân)
   review/book.js        tra cứu sách khai cuộc
   review/openings.json  dữ liệu khai cuộc CC0 (Lichess chess-openings)
   review/cache.js       cache LRU kết quả phân tích
@@ -366,4 +366,4 @@ bin/, run/              cloudflared tự tải, log & tunnel-url.txt (không com
 
 ## Giấy phép & ghi công
 
-Xem `THIRD_PARTY_NOTICES.md`. Tóm tắt: Stockfish (GPL-3.0-or-later, tải riêng khi cài đặt), bộ quân Staunty của sadsnake1 (CC BY-NC-SA 4.0, không dùng cho mục đích thương mại), phông Nunito (SIL OFL 1.1), Lucide Icons (ISC), chess.js (BSD-2-Clause), dữ liệu khai cuộc Lichess `chess-openings` (CC0-1.0), React / Express / ws / Vite (MIT).
+Dự án phát hành theo **AGPL-3.0-only** (`LICENSE`) do tích hợp trực tiếp thư viện `wintrchess@1.2.12` (AGPL-3.0-only). Mã nguồn tương ứng: https://github.com/minhmoi07/chess. Repository website WintrChess (GPL-3.0), chess.com.puter và Open Game Review chỉ được đọc để so sánh; không sao chép mã nguồn của chúng. Xem chi tiết trong `THIRD_PARTY_NOTICES.md`. Tóm tắt: Stockfish (GPL-3.0-or-later, tải riêng khi cài đặt), bộ quân Staunty của sadsnake1 (CC BY-NC-SA 4.0, không dùng cho mục đích thương mại), phông Nunito (SIL OFL 1.1), Lucide Icons (ISC), chess.js (BSD-2-Clause), dữ liệu khai cuộc Lichess `chess-openings` (CC0-1.0), React / Express / ws / Vite (MIT).

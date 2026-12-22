@@ -818,6 +818,7 @@ export function ReviewView({
                   <p className="review-engine-line">
                     {session.engine?.name || engineName} · độ sâu {session.depth}
                     {session.engine?.nnue ? ` · NNUE ${session.engine.nnue}` : ''}
+                    {session.engine?.classifier ? ` · ${session.engine.classifier}` : ''}
                   </p>
                 )}
               </div>
